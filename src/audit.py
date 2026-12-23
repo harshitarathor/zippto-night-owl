@@ -63,9 +63,21 @@ def classify_timestamp_pattern(val: object) -> str:
 
 
 def infer_dates(series: pd.Series) -> tuple[str, str]:
-    """Return min and max parsed timestamps as strings, or N/A if not parseable."""
-    parsed = pd.to_datetime(series, errors="coerce", utc=True)
-    valid = parsed.dropna()
+    """Return min and max parsed IST timestamps as strings, or N/A if not parseable."""
+    s_str = series.dropna().astype(str).str.strip()
+    if s_str.empty:
+        return "N/A", "N/A"
+
+    is_z = s_str.str.endswith("Z")
+    parts: list[pd.Series] = []
+    if is_z.any():
+        z_parsed = pd.to_datetime(s_str[is_z], format="mixed", errors="coerce", utc=True).dt.tz_convert("Asia/Kolkata")
+        parts.append(z_parsed)
+    if (~is_z).any():
+        naive_parsed = pd.to_datetime(s_str[~is_z], format="mixed", errors="coerce").dt.tz_localize("Asia/Kolkata")
+        parts.append(naive_parsed)
+
+    valid = pd.concat(parts).dropna() if parts else pd.Series(dtype="datetime64[ns, Asia/Kolkata]")
     if valid.empty:
         return "N/A", "N/A"
     return str(valid.min()), str(valid.max())
