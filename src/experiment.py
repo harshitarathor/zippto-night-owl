@@ -288,6 +288,7 @@ def main() -> None:
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
     con = duckdb.connect(database=":memory:")
+    con.execute("SET threads = 1")
     queries = parse_named_queries(SQL_EXP_PATH.read_text(encoding="utf-8"))
 
     assigned_df = con.execute(queries["ASSIGNED_VS_UNASSIGNED"]).fetchdf()
@@ -295,7 +296,9 @@ def main() -> None:
     city_bal_df = con.execute(queries["BALANCE_CITY"]).fetchdf()
     compliance_df = con.execute(queries["COMPLIANCE_CHECK"]).fetchdf()
     users_df = con.execute(queries["USER_LEVEL_DATASET"]).fetchdf()
+    users_df = users_df.sort_values("customer_id").reset_index(drop=True)
     uw_df = con.execute(queries["USER_WEEK_NOVELTY"]).fetchdf()
+    uw_df = uw_df.sort_values(["customer_id", "week_num"]).reset_index(drop=True)
     q12_df = con.execute(queries["Q12_RECONCILIATION"]).fetchdf()
 
     # ------------------------------------------------------------------
@@ -305,8 +308,8 @@ def main() -> None:
     assert abs(q12_map["free_delivery"] - 0.746706) < 1e-6, f"Q12 mismatch: {q12_map['free_delivery']}"
     assert abs(q12_map["control"] - 0.650129) < 1e-6, f"Q12 mismatch: {q12_map['control']}"
 
-    trt_df = users_df[users_df["experiment_group"] == "free_delivery"].reset_index(drop=True)
-    ctrl_df = users_df[users_df["experiment_group"] == "control"].reset_index(drop=True)
+    trt_df = users_df[users_df["experiment_group"] == "free_delivery"].sort_values("customer_id").reset_index(drop=True)
+    ctrl_df = users_df[users_df["experiment_group"] == "control"].sort_values("customer_id").reset_index(drop=True)
 
     # ------------------------------------------------------------------
     # 1. Randomisation & Balance
@@ -546,14 +549,15 @@ def main() -> None:
 
     # Order-level regression for Night AOV with user-clustered SEs
     night_orders_df = con.execute("""
-        SELECT o.customer_id, o.gmv
+        SELECT o.customer_id, o.order_id, o.gmv
         FROM read_parquet('data/processed/orders_delivered.parquet') o
         WHERE o.since_launch AND o.is_night
+        ORDER BY o.customer_id, o.order_id
     """).fetchdf().merge(
         users_df[["customer_id", "is_treatment", *cov_cols]],
         on="customer_id",
         how="inner",
-    )
+    ).sort_values(["customer_id", "order_id"]).reset_index(drop=True)
     X_ord = np.column_stack([
         np.ones(len(night_orders_df)),
         night_orders_df["is_treatment"].to_numpy(dtype=np.float64),
@@ -596,6 +600,7 @@ def main() -> None:
         FROM read_parquet('data/processed/orders_delivered.parquet')
         WHERE since_launch
         GROUP BY customer_id, week_num
+        ORDER BY customer_id, week_num
     """).fetchdf()
     cm1_piv = uw_cm1_raw.pivot(index="customer_id", columns="week_num", values="total_cm1").reindex(
         columns=range(1, 9), fill_value=0.0

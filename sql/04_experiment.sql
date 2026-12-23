@@ -142,7 +142,8 @@ FROM exp e
 INNER JOIN cust c
     ON e.customer_id = c.customer_id
 LEFT JOIN user_orders uo
-    ON e.customer_id = uo.customer_id;
+    ON e.customer_id = uo.customer_id
+ORDER BY e.customer_id;
 
 -- === USER_WEEK_NOVELTY ===
 WITH exp AS (
@@ -184,7 +185,8 @@ FROM exp e
 CROSS JOIN weeks w
 LEFT JOIN user_week_orders uwo
     ON e.customer_id = uwo.customer_id
-    AND w.week_num = uwo.week_num;
+    AND w.week_num = uwo.week_num
+ORDER BY e.customer_id, w.week_num;
 
 -- === Q12_RECONCILIATION ===
 WITH exp AS (

@@ -619,6 +619,8 @@ def main() -> None:
     # ------------------------------------------------------------------
     with st.expander("How these are calculated"):
         st.markdown(
+            "- **Net Sales Value vs. Net Revenue:** Net Sales Value (Tab 1) is GMV minus refunds, with discounts not deducted; "
+            "Net Revenue (Tab 2) is Zippto's own take, 22% of (GMV − discount) plus delivery fee, before costs (refunds are not deducted from Net Revenue).\n"
             "- **IST Timezone & Hour Bands:** Raw UTC timestamps from legacy POS are converted to IST (`+05:30`), "
             "and app timestamps are parsed directly as IST. **Night** orders are `00:00–03:59 IST` (`ist_hour` 0–3); "
             "**Day** orders are `04:00–23:59 IST` (`0` delivered orders were placed between `04:00` and `05:59 IST`, "
