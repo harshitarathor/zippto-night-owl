@@ -1,0 +1,6 @@
+Check,free_delivery,control,Diff (T - C),Test,p_value
+Signup date (mean date; days since 2025-06-30),2026-01-17 (201.38d),2026-01-14 (198.43d),+2.95d,Welch t-test / Mann-Whitney U,0.0088 (MWU: 0.0089)
+Pre-launch active share (>=1 order),86.82%,85.77%,+1.05 pp,Two-proportion z-test,0.0017
+Pre-launch orders / user,3.4076,3.4141,-0.0065,Welch t-test,0.8257
+Pre-launch CM1 / user (INR),331.3982,333.5692,-2.1710,Welch t-test,0.4845
+"Pre-launch AOV (gross GMV, active users)",575.71,577.87,-2.16,Cluster-robust ratio z-test,0.1379

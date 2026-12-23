@@ -1,0 +1,5 @@
+metric,unadj_diff,adj_diff,robust_se,adj_ci_95,adj_p_value,se_method
+Night conversion (%),0.3531,0.3541,0.4002,"[-0.4302, +1.1384]",0.3762336507990683,HC1 robust SE (user-level OLS)
+Night orders / user,0.0966,0.097,0.0151,"[+0.0673, +0.1266]",1.4465813096456904e-10,HC1 robust SE (user-level OLS)
+"Night AOV (gross GMV, INR)",0.9932,1.0595,2.654,"[-4.1423, +6.2613]",0.6897538529946151,User-clustered SE (order-level OLS)
+"Total CM1 / user (Night + Day, INR)",-7.465,-7.1129,2.6404,"[-12.2881, -1.9378]",0.007064833889066064,HC1 robust SE (user-level OLS)

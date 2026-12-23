@@ -1,0 +1,7 @@
+experiment_group,period,hour_band,delivered_orders,avg_delivery_fee,zero_fee_orders,pct_zero_fee
+free_delivery,Pre-launch (W1-8),Day (06-23h),71893,15.0,0,0.0
+free_delivery,Post-launch (W9-16),Day (06-23h),72871,15.0,0,0.0
+free_delivery,Post-launch (W9-16),Night (00-03h),15754,0.0,15754,100.0
+control,Pre-launch (W1-8),Day (06-23h),71362,15.0,0,0.0
+control,Post-launch (W9-16),Day (06-23h),71512,15.0,0,0.0
+control,Post-launch (W9-16),Night (00-03h),13589,25.0,0,0.0
