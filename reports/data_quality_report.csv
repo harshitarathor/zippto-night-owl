@@ -1,0 +1,26 @@
+metric,value,description
+raw_orders_total,340249,Total raw rows in orders.csv
+raw_utc_rows_z,102224,Raw rows stamped in UTC (Z suffix)
+raw_utc_rows_legacy_pos,102224,Raw rows from legacy_pos
+raw_city_non_standard,102359,Raw rows with non-standard city spelling/casing
+raw_city_unmapped,0,Raw rows with unmapped city
+exact_duplicates_removed,1133,Exact duplicate rows removed (Stage 1)
+after_exact_dedup,339116,Rows remaining after exact deduplication
+order_id_duplicates_removed,2569,Conflicting-format duplicate order_id rows removed (Stage 2)
+total_duplicates_removed,3702,Total duplicate rows removed (Stage 1 + Stage 2)
+after_all_dedup,336547,Unique order_id rows after all deduplication
+test_orders_removed,900,"Test orders removed (is_test = TRUE, post-dedup)"
+clean_orders_total,335647,Clean non-test rows across all statuses
+clean_delivered_total,316981,Clean DELIVERED orders (all 16 weeks)
+clean_refunded_total,10005,Clean REFUNDED rows (all 16 weeks)
+clean_cancelled_total,8661,Clean CANCELLED orders (all 16 weeks)
+clean_delivered_since_launch,173726,Clean DELIVERED orders since launch (>= 2026-09-28 00:00 IST)
+clean_delivered_night_since_launch,29343,Clean DELIVERED night orders since launch (00:00-03:59 IST)
+clean_delivered_day_since_launch,144383,Clean DELIVERED day orders since launch (04:00-23:59 IST)
+cancelled_ist_hour_4,0,Clean CANCELLED orders in IST hour 4
+cancelled_ist_hour_5,0,Clean CANCELLED orders in IST hour 5
+refund_raw_rows,10128,Raw REFUNDED rows
+refund_after_exact_dedup,10086,REFUNDED rows after exact dedup
+refund_unique_clean,10005,Clean unique REFUNDED rows (after order_id dedup)
+refund_linked_to_delivered_raw_rows,10112,"Raw non-REFUNDED rows matching refunded base_order_id (audit 10,112)"
+refund_orphan_clean,0,Clean REFUNDED rows without matching DELIVERED order
