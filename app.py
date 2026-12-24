@@ -142,6 +142,49 @@ def format_bool(val: object) -> str:
     return "Yes" if bool(val) else "No"
 
 
+def _fmt_week_list(weeks: list[int]) -> str:
+    label = "Week" if len(weeks) == 1 else "Weeks"
+    return f"{label} {', '.join(str(w) for w in weeks)}"
+
+
+def format_weekly_trends_headline(weekly_df: pd.DataFrame) -> str:
+    """Summarize filtered Night CM2/order sign across weeks from weekly trends data."""
+    if weekly_df is None or weekly_df.empty:
+        return "**There are no Night orders in the current filter.**"
+
+    night_rows = weekly_df[
+        (weekly_df["hour_band"] == "Night")
+        & (weekly_df["orders"] > 0)
+        & (weekly_df["cm2_per_order"].notna())
+    ].sort_values("week")
+
+    if night_rows.empty:
+        return "**There are no Night orders in the current filter.**"
+
+    neg_weeks = [
+        int(w) for w, c in zip(night_rows["week"], night_rows["cm2_per_order"]) if float(c) < 0
+    ]
+    non_neg_weeks = [
+        int(w) for w, c in zip(night_rows["week"], night_rows["cm2_per_order"]) if float(c) >= 0
+    ]
+    n_weeks = len(neg_weeks) + len(non_neg_weeks)
+
+    if not non_neg_weeks:
+        if n_weeks == 1:
+            return f"**Night CM2/order was negative in the single filtered week (Week {neg_weeks[0]}).**"
+        return f"**Night CM2/order was negative in all {n_weeks} filtered weeks.**"
+
+    if not neg_weeks:
+        if n_weeks == 1:
+            return f"**Night CM2/order was non-negative in the single filtered week (Week {non_neg_weeks[0]}).**"
+        return f"**Night CM2/order was non-negative in all {n_weeks} filtered weeks.**"
+
+    return (
+        f"**Night CM2/order was negative in {_fmt_week_list(neg_weeks)} "
+        f"and non-negative in {_fmt_week_list(non_neg_weeks)}.**"
+    )
+
+
 def format_exp_metrics_table(df: pd.DataFrame) -> pd.DataFrame:
     """Format experiment outcome rows with metric-appropriate units and p-value next to diff."""
     rows = []
@@ -264,13 +307,17 @@ def main() -> None:
 
     with st.container(border=True):
         st.markdown(
-            f"**Executive Verdict:** Night delivery is loss-making at **−₹21.52/order**, and blanket free "
-            f"night delivery reduced Total CM1/user by **−₹7.11** adjusted (`p = 0.0071`), with demand lift "
-            f"fading from **+36.57%** in post-launch Week 1 to **−0.03%** in post-launch Week 8.\n\n"
+            f"**Executive Verdict (full-experiment & overall Weeks 9–16 results; unaffected by sidebar filters):** "
+            f"Night delivery is loss-making at **{MINUS}₹21.52/order**, and blanket free night delivery "
+            f"changed Total CM1/user by **{MINUS}₹7.11** covariate-adjusted (`p = 0.0071`) and "
+            f"**{MINUS}₹7.47** unadjusted (`p = 0.0204`, Holm `p = 0.0611`, not significant at 0.05 after Holm correction), "
+            f"with demand lift fading from **+36.57%** in post-launch Week 1 to **{MINUS}0.03%** in post-launch Week 8.\n\n"
             f"- **Operations (Weeks 9–16, all users):** 1,73,726 delivered orders (29,343 Night / 1,44,383 Day); "
-            f"Night on-time rate 80.31% vs. 66.58% Day, 85.72% Night repeat rate, Hyderabad Night CM2/order −₹52.14.\n"
+            f"Night on-time rate 80.31% vs. 66.58% Day, 85.72% Night repeat rate, Hyderabad Night CM2/order {MINUS}₹52.14.\n"
             f"- **Experiment (42,000 users, Post-Launch Weeks 1–8 = Overall Weeks 9–16):** Night orders/user "
-            f"+14.85% (`p < 0.0001`), conversion & AOV flat (`p = 0.3773` / `0.7081`), Total CM1/user −₹7.47 raw."
+            f"+14.85% (`p < 0.0001`), conversion & AOV flat (`p = 0.3773` / `0.7081`), "
+            f"Total CM1/user {MINUS}₹7.47 unadjusted (`p = 0.0204`, Holm `p = 0.0611`, not significant at 0.05 after Holm correction) "
+            f"and {MINUS}₹7.11 covariate-adjusted (`p = 0.0071`)."
         )
 
     if filtered.use_allocated_store_cost:
@@ -366,11 +413,8 @@ def main() -> None:
             )
 
             st.subheader("Weekly Trends")
-            st.markdown(
-                "**Night volume scaled after Week 9 with ~80% on-time reliability (vs. ~67% Day), "
-                "yet Night CM2/order stayed negative every week.**"
-            )
             weekly_df = compute_weekly_trends(filtered)
+            st.markdown(format_weekly_trends_headline(weekly_df))
             if not weekly_df.empty:
                 c_left, c_right = st.columns(2)
                 with c_left:
