@@ -122,6 +122,8 @@
 
 5. **External validity:** Results apply to existing Zippto users in 4 metro cities during launch promotions and may not generalize to new markets, unsubsidized pricing, or non-metro cities.
 
+6. **Baseline covariate imbalances:** Two pre-launch covariates in `data/processed/experiment_balance.csv` show statistically significant baseline imbalance ($p < 0.05$): **Signup date (mean date; days since 2025-06-30)** (`2026-01-17 (201.38d)` in `free_delivery` vs. `2026-01-14 (198.43d)` in `control`, Diff = `+2.95d`, Welch $p = 0.0088$, Mann-Whitney U $p = 0.0089$) and **Pre-launch active share (>=1 order)** (`86.82%` vs. `85.77%`, Diff = `+1.05 pp`, two-proportion z-test $p = 0.0017$). No other tested baseline variable has $p < 0.05$ (SRM $p = 0.3389$; city $p = 0.4925$; pre-launch orders/user $p = 0.8257$; pre-launch CM1/user $p = 0.4845$; pre-launch AOV $p = 0.1379$). Both imbalanced covariates (`signup_days` and `pre_active`) are controlled for—alongside `pre_orders` and `pre_cm1`—in the covariate-adjusted OLS models in `src/experiment.py` (Section 6.1), where Total CM1/user changes from `-7.465` INR unadjusted ($p = 0.0204$) to `-7.1129` INR adjusted ($p = 0.0071$).
+
 ## 6. Sensitivity Analysis (Primary Results Unchanged)
 
 ### 6.1 Covariate-Adjusted Primary Outcomes (Pre-Launch Orders, CM1, Active Flag, Signup Date)
