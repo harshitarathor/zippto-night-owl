@@ -1,0 +1,11 @@
+series_type,city,model,horizon_days,open_night_stores,fixed_store_cost_inr,forecast_orders_28d,cm1_per_order_inr,implied_cm1_inr,implied_cm2_inr,err_7d_folds_min_orders,err_7d_folds_max_orders,err_7d_folds_min_pct,err_7d_folds_max_pct,holdout_28d_err_orders,holdout_28d_err_pct
+primary_control_scaled,Bengaluru,dow_mean_last_28d,28,4,257600.0,4793.36,61.8307,296376.73,38776.73,-122.66,35.33,-9.58,3.08,-34.32,-0.72
+primary_control_scaled,Gurugram,dow_mean_last_28d,28,4,257600.0,2366.32,61.0785,144531.16,-113068.84,-21.3,49.05,-3.42,9.07,-5.95,-0.25
+primary_control_scaled,Hyderabad,dow_mean_last_28d,28,4,257600.0,2428.68,63.2777,153681.2,-103918.8,-24.49,32.48,-3.95,5.66,-47.97,-1.98
+primary_control_scaled,Mumbai,dow_mean_last_28d,28,4,257600.0,4177.92,61.9323,258748.39,1148.39,-60.13,18.19,-5.54,1.83,-135.42,-3.24
+primary_control_scaled,Total_BottomUp,dow_mean_last_28d_bottom_up,28,16,1030400.0,13766.28,61.9875,853337.48,-177062.52,-153.28,19.03,-4.33,0.57,-223.67,-1.62
+mixed_arm_sensitivity,Bengaluru,dow_mean_last_28d,28,4,257600.0,4844.0,49.3927,239258.14,-18341.86,-12.5,76.5,-1.02,6.22,382.0,7.89
+mixed_arm_sensitivity,Gurugram,dow_mean_last_28d,28,4,257600.0,2567.0,47.6847,122406.58,-135193.42,-4.75,36.0,-0.72,5.7,105.0,4.09
+mixed_arm_sensitivity,Hyderabad,dow_mean_last_28d,28,4,257600.0,2451.0,49.655,121704.34,-135895.66,2.75,38.5,0.44,6.27,159.0,6.49
+mixed_arm_sensitivity,Mumbai,dow_mean_last_28d,28,4,257600.0,4418.0,48.0083,212100.64,-45499.36,-37.75,76.75,-3.32,7.23,137.0,3.1
+mixed_arm_sensitivity,Total_BottomUp,dow_mean_last_28d_bottom_up,28,16,1030400.0,14280.0,48.7024,695469.7,-334930.3,26.75,227.75,0.74,6.44,783.0,5.48
