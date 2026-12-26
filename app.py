@@ -2089,51 +2089,43 @@ def main() -> None:
             "no external API keys, no raw SQL execution, and no hardcoded answers."
         )
 
-        if "ask_query" not in st.session_state:
-            st.session_state["ask_query"] = STARTER_QUESTIONS[0]
+        if "ask_chat_history" not in st.session_state:
+            st.session_state["ask_chat_history"] = []
 
-        def _set_starter_question(q_text: str) -> None:
-            st.session_state["ask_query"] = q_text
+        pending_query: str | None = None
 
-        st.markdown("**Starter questions**")
+        hdr_col, clr_col = st.columns([5, 1])
+        with hdr_col:
+            st.markdown("**Starter questions**")
+        with clr_col:
+            if st.button("Clear chat", key="ask_clear_btn", width="stretch"):
+                st.session_state["ask_chat_history"] = []
+
         btn_cols_1 = st.columns(4)
         for idx, q_text in enumerate(STARTER_QUESTIONS[:4]):
             with btn_cols_1[idx]:
-                st.button(
-                    q_text,
-                    key=f"ask_starter_{idx}",
-                    on_click=_set_starter_question,
-                    args=(q_text,),
-                    width="stretch",
-                )
+                if st.button(q_text, key=f"ask_starter_{idx}", width="stretch"):
+                    pending_query = q_text
         btn_cols_2 = st.columns(4)
         for idx, q_text in enumerate(STARTER_QUESTIONS[4:8]):
             with btn_cols_2[idx]:
-                st.button(
-                    q_text,
-                    key=f"ask_starter_{idx + 4}",
-                    on_click=_set_starter_question,
-                    args=(q_text,),
-                    width="stretch",
-                )
+                if st.button(q_text, key=f"ask_starter_{idx + 4}", width="stretch"):
+                    pending_query = q_text
 
-        q_col, run_col = st.columns([5, 1])
-        with q_col:
-            user_query = st.text_input(
-                "Ask a question about Zippto Night Owl",
-                key="ask_query",
-                placeholder="e.g., What is the on-time % in Bengaluru?",
-            )
-        with run_col:
-            st.markdown("<div style='height: 1.75rem;'></div>", unsafe_allow_html=True)
-            st.button("Run query", key="ask_run_btn", width="stretch")
+        chat_container = st.container()
+        chat_prompt = st.chat_input(
+            "Ask a question about Zippto night delivery...",
+            key="ask_chat_input",
+        )
+        if chat_prompt and chat_prompt.strip():
+            pending_query = chat_prompt.strip()
 
-        if user_query.strip():
+        if pending_query:
             forecast_tables = get_forecast_tables()
             dq_df = get_data_quality_table()
             exp_users = get_exp_user_summary()
             qa_result = run_ask_the_data_query(
-                user_query,
+                pending_query,
                 orders_df=orders_df,
                 store_nights_df=store_nights_df,
                 exp_groups=exp_groups,
@@ -2144,24 +2136,86 @@ def main() -> None:
                 sidebar_cities=sel_cities,
             )
             if qa_result is None:
-                supported_list = "\n".join(f"- {spec['label']}" for spec in INTENTS.values())
-                st.info(
-                    "I couldn't match that question to a supported metric. Try one of these supported topics:\n\n"
-                    + supported_list
+                st.session_state["ask_chat_history"].append(
+                    {
+                        "question": pending_query,
+                        "supported": False,
+                        "topic": None,
+                        "answer": None,
+                        "scope": None,
+                        "table": None,
+                        "chart": None,
+                        "sql": None,
+                        "sources": None,
+                    }
                 )
             else:
-                st.subheader(qa_result["topic"])
-                st.markdown(qa_result["answer"])
-                st.caption(f"Sidebar filters applied: {qa_result['scope']}")
-                st.dataframe(qa_result["table"], width="stretch", hide_index=True)
-                if qa_result["chart"] is not None:
-                    st.plotly_chart(qa_result["chart"], width="stretch")
-                with st.expander("View equivalent read-only DuckDB SQL", expanded=False):
-                    st.caption(
-                        f"Computed locally in `pandas` from `{qa_result['sources']}`. "
-                        "Equivalent read-only DuckDB SQL:"
+                st.session_state["ask_chat_history"].append(
+                    {
+                        "question": pending_query,
+                        "supported": True,
+                        "topic": qa_result["topic"],
+                        "answer": qa_result["answer"],
+                        "scope": qa_result["scope"],
+                        "table": (
+                            qa_result["table"].copy()
+                            if qa_result["table"] is not None
+                            else None
+                        ),
+                        "chart": qa_result["chart"],
+                        "sql": qa_result["sql"],
+                        "sources": qa_result["sources"],
+                    }
+                )
+
+        with chat_container:
+            if not st.session_state["ask_chat_history"]:
+                with st.chat_message("assistant"):
+                    st.markdown(
+                        "Ask a question about Zippto Night Owl delivery performance, unit economics, "
+                        "experiment results, or the 4-week forecast.\n\n"
+                        "**Example topics:**\n"
+                        "- Total delivered orders & night order share\n"
+                        "- Night vs. Day unit economics, CM2/order & city rankings\n"
+                        "- On-time delivery %, AOV, repeat rate & refund rate\n"
+                        "- Free-delivery experiment verdict, novelty decay & cannibalization\n"
+                        "- 4-week Night demand forecast & data quality summary"
                     )
-                    st.code(qa_result["sql"], language="sql")
+            else:
+                for idx, turn in enumerate(st.session_state["ask_chat_history"]):
+                    with st.chat_message("user"):
+                        st.markdown(turn["question"])
+                    with st.chat_message("assistant"):
+                        if not turn["supported"]:
+                            supported_list = "\n".join(
+                                f"- {spec['label']}" for spec in INTENTS.values()
+                            )
+                            st.info(
+                                "I couldn't match that question to a supported metric. "
+                                "Try one of these supported topics:\n\n" + supported_list
+                            )
+                        else:
+                            st.subheader(turn["topic"])
+                            st.markdown(turn["answer"])
+                            st.caption(f"Sidebar filters applied: {turn['scope']}")
+                            if turn["table"] is not None:
+                                st.dataframe(
+                                    turn["table"], width="stretch", hide_index=True
+                                )
+                            if turn["chart"] is not None:
+                                st.plotly_chart(
+                                    turn["chart"],
+                                    width="stretch",
+                                    key=f"ask_chart_{idx}",
+                                )
+                            with st.expander(
+                                "View equivalent read-only DuckDB SQL", expanded=False
+                            ):
+                                st.caption(
+                                    f"Computed locally in `pandas` from `{turn['sources']}`. "
+                                    "Equivalent read-only DuckDB SQL:"
+                                )
+                                st.code(turn["sql"], language="sql")
 
     # ------------------------------------------------------------------
     # Methodology Expander

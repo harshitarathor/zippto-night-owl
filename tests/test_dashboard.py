@@ -294,16 +294,46 @@ def test_app_smoke_apptest() -> None:
     at = AppTest.from_file(str(BASE_DIR / "app.py"), default_timeout=30)
     at.run()
     assert not at.exception
+    assert at.session_state["ask_chat_history"] == []
+    assert len(at.chat_message) == 1
+    assert "Example topics" in at.chat_message[0].markdown[0].value
 
-    at.text_input(key="ask_query").set_value("What is the 4-week Night demand forecast and implied CM2?")
-    at.button(key="ask_run_btn").click()
-    at.run()
+    # Submit an official brief question via st.chat_input (produces a chart)
+    forecast_q = "What is the 4-week Night demand forecast and implied CM2?"
+    at.chat_input(key="ask_chat_input").set_value(forecast_q).run()
     assert not at.exception
+    assert len(at.session_state["ask_chat_history"]) == 1
+    assert len(at.chat_message) == 2
 
-    at.text_input(key="ask_query").set_value("Who won the cricket match?")
-    at.button(key="ask_run_btn").click()
-    at.run()
+    # Ask the exact same chart-producing question a second time (no duplicate element ID)
+    at.chat_input(key="ask_chat_input").set_value(forecast_q).run()
     assert not at.exception
+    assert len(at.session_state["ask_chat_history"]) == 2
+    assert len(at.chat_message) == 4
+
+    # Submit a city-alias question via st.chat_input
+    at.chat_input(key="ask_chat_input").set_value("What is the on-time % in Gurgaon?").run()
+    assert not at.exception
+    assert len(at.session_state["ask_chat_history"]) == 3
+    assert "Gurugram" in at.session_state["ask_chat_history"][-1]["answer"]
+
+    # Click a starter-question button
+    at.button(key="ask_starter_0").click().run()
+    assert not at.exception
+    assert len(at.session_state["ask_chat_history"]) == 4
+
+    # Submit an unsupported question for fallback handling
+    at.chat_input(key="ask_chat_input").set_value("Who won the cricket match?").run()
+    assert not at.exception
+    assert len(at.session_state["ask_chat_history"]) == 5
+    assert at.session_state["ask_chat_history"][-1]["supported"] is False
+
+    # Clear chat history and verify welcome bubble returns
+    at.button(key="ask_clear_btn").click().run()
+    assert not at.exception
+    assert at.session_state["ask_chat_history"] == []
+    assert len(at.chat_message) == 1
+    assert "Example topics" in at.chat_message[0].markdown[0].value
 
 
 if __name__ == "__main__":
