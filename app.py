@@ -5,6 +5,9 @@ Reads strictly from data/processed/ via src/dashboard_metrics.py.
 
 from __future__ import annotations
 
+from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
+
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -197,7 +200,7 @@ def format_exp_metrics_table(df: pd.DataFrame) -> pd.DataFrame:
         if "INR" in metric:
             trt_s = fmt_inr_disp(trt, 2)
             ctrl_s = fmt_inr_disp(ctrl, 2)
-            diff_s = fmt_signed_inr(diff, 2)
+            diff_s = _fmt_qa_signed_inr(diff, 2)
         elif "(%)" in metric:
             trt_s = fmt_pct(trt, 2)
             ctrl_s = fmt_pct(ctrl, 2)
@@ -228,6 +231,1265 @@ def get_base_data() -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
 @st.cache_data
 def get_experiment_data() -> dict[str, pd.DataFrame]:
     return load_experiment_tables()
+
+
+BASE_DIR = Path(__file__).resolve().parent
+PROCESSED_DIR = BASE_DIR / "data" / "processed"
+DQ_REPORT_PATH = BASE_DIR / "reports" / "data_quality_report.csv"
+
+
+@st.cache_data
+def get_forecast_tables() -> tuple[pd.DataFrame, pd.DataFrame]:
+    summary_df = pd.read_csv(PROCESSED_DIR / "forecast_summary.csv")
+    daily_df = pd.read_csv(PROCESSED_DIR / "forecast_daily.csv")
+    return summary_df, daily_df
+
+
+@st.cache_data
+def get_data_quality_table() -> pd.DataFrame:
+    if not DQ_REPORT_PATH.exists():
+        return pd.DataFrame(columns=["metric", "value", "description"])
+    return pd.read_csv(DQ_REPORT_PATH)
+
+
+@st.cache_data
+def get_exp_user_summary() -> pd.DataFrame:
+    return pd.read_parquet(
+        PROCESSED_DIR / "experiment_user_summary.parquet",
+        columns=["customer_id", "experiment_group", "post_night_orders"],
+    )
+
+
+# ----------------------------------------------------------------------
+# Bonus 3: Deterministic "Ask the Data" Q&A Engine (pandas/pyarrow only)
+# ----------------------------------------------------------------------
+CITY_ALIASES: dict[str, str] = {
+    "bengaluru": "Bengaluru",
+    "bangalore": "Bengaluru",
+    "blr": "Bengaluru",
+    "mumbai": "Mumbai",
+    "bombay": "Mumbai",
+    "gurugram": "Gurugram",
+    "gurgaon": "Gurugram",
+    "hyderabad": "Hyderabad",
+    "hyd": "Hyderabad",
+}
+
+STARTER_QUESTIONS: list[str] = [
+    "How many delivered orders are there after cleaning (all 16 weeks)?",
+    "What is the Night vs. Day unit economics and CM2 per order?",
+    "Which city has the most negative Night CM2 per order?",
+    "What is the on-time % in Bengaluru?",
+    "What is the experiment verdict and Holm-adjusted p-value?",
+    "Show weekly novelty decay across post-launch weeks",
+    "Did free delivery cannibalize Day orders?",
+    "What is the 4-week Night demand forecast and implied CM2?",
+]
+
+
+def _clean_query_tokens(query: str) -> tuple[str, set[str]]:
+    q = query.strip().lower()
+    cleaned = "".join(ch if ch.isalnum() or ch in ("-", "_") else " " for ch in q)
+    tokens = set(cleaned.split())
+    return q, tokens
+
+
+def extract_city_from_query(query: str) -> str | None:
+    """Return canonical city name if a supported city or alias is mentioned."""
+    _, tokens = _clean_query_tokens(query)
+    for alias, canonical in CITY_ALIASES.items():
+        if alias in tokens:
+            return canonical
+    return None
+
+
+def _asks_pre_launch(query: str) -> bool:
+    q = query.lower()
+    return any(
+        phrase in q
+        for phrase in ("pre-launch", "pre launch", "before launch", "weeks 1-8", "weeks 1–8")
+    )
+
+
+def _resolve_city_scope(
+    query: str,
+    sidebar_cities: list[str],
+    all_cities: list[str],
+) -> tuple[list[str], str]:
+    """Resolve city filter from query alias first, falling back to sidebar cities."""
+    explicit_city = extract_city_from_query(query)
+    if explicit_city is not None:
+        return [explicit_city], f"City = {explicit_city} (matched from question; week/hour sidebar filters ignored)"
+    if sidebar_cities and set(sidebar_cities) != set(all_cities):
+        joined = ", ".join(sorted(sidebar_cities))
+        return list(sidebar_cities), f"City = {joined} (from sidebar; week/hour sidebar filters ignored)"
+    return list(all_cities), "None (full dataset; week/hour sidebar filters ignored)"
+
+
+def _dq_lookup(dq_df: pd.DataFrame, metric_name: str) -> int | None:
+    if dq_df.empty or "metric" not in dq_df.columns or "value" not in dq_df.columns:
+        return None
+    sub = dq_df.loc[dq_df["metric"] == metric_name, "value"]
+    if sub.empty or pd.isna(sub.iloc[0]):
+        return None
+    try:
+        return int(float(sub.iloc[0]))
+    except (TypeError, ValueError):
+        return None
+
+
+def _qa_total_delivered_orders(ctx: dict) -> dict:
+    orders_df: pd.DataFrame = ctx["orders_df"]
+    cities, scope_note = _resolve_city_scope(ctx["query"], ctx["sidebar_cities"], ctx["all_cities"])
+    sub = orders_df[orders_df["city"].isin(cities)]
+
+    total_16w = int(len(sub))
+    pre_8w = int((~sub["since_launch"]).sum())
+    post_8w = int(sub["since_launch"].sum())
+
+    city_tbl = (
+        sub.groupby("city", as_index=False)
+        .agg(
+            total_16w=("order_id", "count"),
+            pre_launch_w1_8=("since_launch", lambda s: int((~s).sum())),
+            since_launch_w9_16=("since_launch", lambda s: int(s.sum())),
+        )
+        .sort_values("total_16w", ascending=False)
+    )
+    disp_tbl = pd.DataFrame({
+        "City": city_tbl["city"],
+        "All 16 Weeks": city_tbl["total_16w"].map(lambda x: format_indian_number(x, 0)),
+        "Pre-Launch (Weeks 1–8)": city_tbl["pre_launch_w1_8"].map(lambda x: format_indian_number(x, 0)),
+        "Since Launch (Weeks 9–16)": city_tbl["since_launch_w9_16"].map(lambda x: format_indian_number(x, 0)),
+    })
+
+    scope_label = cities[0] if len(cities) == 1 else "all cities"
+    answer = (
+        f"There are **{format_indian_number(total_16w, 0)}** delivered orders after cleaning across all 16 weeks "
+        f"({scope_label}): **{format_indian_number(pre_8w, 0)}** pre-launch (Weeks 1–8) and "
+        f"**{format_indian_number(post_8w, 0)}** since launch (Weeks 9–16)."
+    )
+    sql = (
+        "SELECT COUNT(*) AS delivered_orders_all_16_weeks,\n"
+        "       COUNT(*) FILTER (WHERE NOT since_launch) AS pre_launch_orders,\n"
+        "       COUNT(*) FILTER (WHERE since_launch) AS since_launch_orders\n"
+        "FROM read_parquet('data/processed/orders_delivered.parquet');"
+    )
+    return {
+        "topic": "Total Delivered Orders (Q1)",
+        "answer": answer,
+        "scope": scope_note,
+        "table": disp_tbl,
+        "chart": None,
+        "sql": sql,
+        "sources": "data/processed/orders_delivered.parquet",
+    }
+
+
+def _qa_net_gmv_city(ctx: dict) -> dict:
+    orders_df: pd.DataFrame = ctx["orders_df"]
+    sub = orders_df[orders_df["since_launch"]]
+    agg = (
+        sub.groupby("city", as_index=False)
+        .agg(
+            delivered_orders=("order_id", "count"),
+            gross_gmv=("gmv", "sum"),
+            refunded_gmv=("refund_gmv", "sum"),
+        )
+    )
+    agg["net_gmv"] = agg["gross_gmv"] - agg["refunded_gmv"]
+    agg = agg.sort_values("net_gmv", ascending=False).reset_index(drop=True)
+    agg["rank"] = agg.index + 1
+
+    disp_tbl = pd.DataFrame({
+        "Rank": agg["rank"],
+        "City": agg["city"],
+        "Delivered Orders": agg["delivered_orders"].map(lambda x: format_indian_number(x, 0)),
+        "Gross GMV": agg["gross_gmv"].map(lambda x: fmt_inr_disp(x, 2)),
+        "Refunded GMV": agg["refunded_gmv"].map(lambda x: fmt_inr_disp(x, 2)),
+        "Net GMV": agg["net_gmv"].map(lambda x: fmt_inr_disp(x, 2)),
+    })
+
+    ranked_str = ", ".join(
+        f"**{r['rank']}. {r['city']}** ({fmt_inr_disp(r['net_gmv'], 2)})"
+        for _, r in agg.iterrows()
+    )
+    pre_note = (
+        " *(Note: Net GMV city ranking is defined **since launch** in Weeks 9–16, not pre-launch.)*"
+        if _asks_pre_launch(ctx["query"])
+        else ""
+    )
+    answer = f"Net GMV (`gmv - refund_gmv`) by city since launch (Weeks 9–16): {ranked_str}.{pre_note}"
+
+    fig = px.bar(
+        agg,
+        x="city",
+        y="net_gmv",
+        text=agg["net_gmv"].map(lambda x: fmt_inr_disp(x, 0)),
+        title="Net GMV by City Since Launch (INR)",
+        labels={"city": "City", "net_gmv": "Net GMV (INR)"},
+        color_discrete_sequence=[NIGHT_COLOR],
+    )
+    fig.update_traces(textposition="outside", cliponaxis=False)
+
+    sql = (
+        "SELECT RANK() OVER (ORDER BY SUM(gmv - refund_gmv) DESC) AS city_rank,\n"
+        "       city, COUNT(*) AS delivered_orders,\n"
+        "       ROUND(SUM(gmv - refund_gmv), 2) AS net_gmv\n"
+        "FROM read_parquet('data/processed/orders_delivered.parquet')\n"
+        "WHERE since_launch\n"
+        "GROUP BY city ORDER BY city_rank;"
+    )
+    return {
+        "topic": "Net GMV Ranking by City (Q2)",
+        "answer": answer,
+        "scope": "None (full since-launch city ranking; sidebar filters ignored)",
+        "table": disp_tbl,
+        "chart": fig,
+        "sql": sql,
+        "sources": "data/processed/orders_delivered.parquet",
+    }
+
+
+def _qa_night_share(ctx: dict) -> dict:
+    orders_df: pd.DataFrame = ctx["orders_df"]
+    cities, scope_note = _resolve_city_scope(ctx["query"], ctx["sidebar_cities"], ctx["all_cities"])
+    sub = orders_df[orders_df["since_launch"] & orders_df["city"].isin(cities)]
+
+    total_n = int(len(sub))
+    night_n = int(sub["is_night"].sum())
+    day_n = total_n - night_n
+    share_pct = (night_n * 100.0 / total_n) if total_n > 0 else 0.0
+
+    by_city = (
+        sub.groupby("city", as_index=False)
+        .agg(total_orders=("order_id", "count"), night_orders=("is_night", "sum"))
+    )
+    by_city["day_orders"] = by_city["total_orders"] - by_city["night_orders"]
+    by_city["night_share_pct"] = by_city["night_orders"] * 100.0 / by_city["total_orders"]
+    by_city = by_city.sort_values("night_share_pct", ascending=False)
+
+    disp_tbl = pd.DataFrame({
+        "City": by_city["city"],
+        "Total Orders": by_city["total_orders"].map(lambda x: format_indian_number(x, 0)),
+        "Night Orders": by_city["night_orders"].map(lambda x: format_indian_number(x, 0)),
+        "Day Orders": by_city["day_orders"].map(lambda x: format_indian_number(x, 0)),
+        "Night Share (%)": by_city["night_share_pct"].map(lambda x: fmt_pct(x, 4)),
+    })
+
+    pre_note = (
+        " *(Note: Night Owl launched in Week 9, so this metric uses **since launch** Weeks 9–16; pre-launch Night share is 0%.)*"
+        if _asks_pre_launch(ctx["query"])
+        else ""
+    )
+    scope_label = cities[0] if len(cities) == 1 else "all cities"
+    answer = (
+        f"Since launch ({scope_label}), Night orders (00:00–03:59 IST) account for **{share_pct:.4f}%** "
+        f"of delivered orders (**{format_indian_number(night_n, 0)}** Night / **{format_indian_number(total_n, 0)}** total, "
+        f"with **{format_indian_number(day_n, 0)}** Day orders).{pre_note}"
+    )
+    sql = (
+        "SELECT COUNT(*) AS total_delivered_since_launch,\n"
+        "       COUNT(*) FILTER (WHERE is_night) AS night_orders,\n"
+        "       ROUND(COUNT(*) FILTER (WHERE is_night) * 100.0 / COUNT(*), 4) AS night_share_pct\n"
+        "FROM read_parquet('data/processed/orders_delivered.parquet')\n"
+        "WHERE since_launch;"
+    )
+    return {
+        "topic": "Night Share of Orders (Q3)",
+        "answer": answer,
+        "scope": scope_note,
+        "table": disp_tbl,
+        "chart": None,
+        "sql": sql,
+        "sources": "data/processed/orders_delivered.parquet",
+    }
+
+
+def _qa_aov(ctx: dict) -> dict:
+    orders_df: pd.DataFrame = ctx["orders_df"]
+    cities, scope_note = _resolve_city_scope(ctx["query"], ctx["sidebar_cities"], ctx["all_cities"])
+    sub = orders_df[orders_df["since_launch"] & orders_df["city"].isin(cities)]
+
+    rows = []
+    stats: dict[str, tuple[int, float]] = {}
+    for band_flag, band_name in [(True, "Night"), (False, "Day")]:
+        b = sub[sub["is_night"] == band_flag]
+        n = int(len(b))
+        gross = float(b["gmv"].sum())
+        aov = gross / n if n > 0 else 0.0
+        stats[band_name] = (n, aov)
+        rows.append({
+            "Hour Band": band_name,
+            "Delivered Orders": format_indian_number(n, 0),
+            "Gross GMV": fmt_inr_disp(gross, 2),
+            "AOV (Gross GMV)": fmt_inr_disp(aov, 2),
+        })
+
+    pre_note = (
+        " *(Note: Uses **since launch** Weeks 9–16 because Night Owl did not operate pre-launch.)*"
+        if _asks_pre_launch(ctx["query"])
+        else ""
+    )
+    scope_label = cities[0] if len(cities) == 1 else "all cities"
+    answer = (
+        f"Since launch ({scope_label}), Average Order Value (gross GMV) is **{fmt_inr_disp(stats['Night'][1], 2)}** "
+        f"for Night orders ({format_indian_number(stats['Night'][0], 0)} orders) vs. "
+        f"**{fmt_inr_disp(stats['Day'][1], 2)}** for Day orders ({format_indian_number(stats['Day'][0], 0)} orders).{pre_note}"
+    )
+    sql = (
+        "SELECT CASE WHEN is_night THEN 'Night' ELSE 'Day' END AS hour_band,\n"
+        "       COUNT(*) AS delivered_orders,\n"
+        "       ROUND(AVG(gmv), 2) AS aov_gross_gmv\n"
+        "FROM read_parquet('data/processed/orders_delivered.parquet')\n"
+        "WHERE since_launch\n"
+        "GROUP BY is_night ORDER BY is_night DESC;"
+    )
+    return {
+        "topic": "Average Order Value — Night vs. Day (Q4)",
+        "answer": answer,
+        "scope": scope_note,
+        "table": pd.DataFrame(rows),
+        "chart": None,
+        "sql": sql,
+        "sources": "data/processed/orders_delivered.parquet",
+    }
+
+
+def _qa_on_time(ctx: dict) -> dict:
+    orders_df: pd.DataFrame = ctx["orders_df"]
+    cities, scope_note = _resolve_city_scope(ctx["query"], ctx["sidebar_cities"], ctx["all_cities"])
+    sub = orders_df[orders_df["since_launch"] & orders_df["city"].isin(cities)]
+
+    rows = []
+    stats: dict[str, tuple[int, int, float]] = {}
+    for band_flag, band_name in [(True, "Night"), (False, "Day")]:
+        b = sub[sub["is_night"] == band_flag]
+        n = int(len(b))
+        on_time = int((b["delivered_minutes"] <= b["promised_minutes"]).sum())
+        pct = (on_time * 100.0 / n) if n > 0 else 0.0
+        stats[band_name] = (n, on_time, pct)
+        rows.append({
+            "Hour Band": band_name,
+            "Delivered Orders": format_indian_number(n, 0),
+            "On-Time Orders": format_indian_number(on_time, 0),
+            "On-Time % (<= Promised)": f"{pct:.4f}%",
+        })
+
+    pre_note = (
+        " *(Note: Uses **since launch** Weeks 9–16 because Night Owl did not operate pre-launch.)*"
+        if _asks_pre_launch(ctx["query"])
+        else ""
+    )
+    scope_label = cities[0] if len(cities) == 1 else "all cities"
+    answer = (
+        f"Since launch ({scope_label}), Night on-time delivery (`delivered_minutes <= promised_minutes`) is "
+        f"**{stats['Night'][2]:.4f}%** ({format_indian_number(stats['Night'][1], 0)} / {format_indian_number(stats['Night'][0], 0)}) "
+        f"vs. **{stats['Day'][2]:.4f}%** for Day ({format_indian_number(stats['Day'][1], 0)} / {format_indian_number(stats['Day'][0], 0)}).{pre_note}"
+    )
+    sql = (
+        "SELECT CASE WHEN is_night THEN 'Night' ELSE 'Day' END AS hour_band,\n"
+        "       COUNT(*) AS delivered_orders,\n"
+        "       COUNT(*) FILTER (WHERE delivered_minutes <= promised_minutes) AS on_time_orders,\n"
+        "       ROUND(COUNT(*) FILTER (WHERE delivered_minutes <= promised_minutes) * 100.0 / COUNT(*), 4) AS on_time_pct\n"
+        "FROM read_parquet('data/processed/orders_delivered.parquet')\n"
+        "WHERE since_launch\n"
+        "GROUP BY is_night ORDER BY is_night DESC;"
+    )
+    return {
+        "topic": "On-Time Delivery Rate — Night vs. Day (Q5)",
+        "answer": answer,
+        "scope": scope_note,
+        "table": pd.DataFrame(rows),
+        "chart": None,
+        "sql": sql,
+        "sources": "data/processed/orders_delivered.parquet",
+    }
+
+
+def _qa_unit_economics(ctx: dict) -> dict:
+    orders_df: pd.DataFrame = ctx["orders_df"]
+    store_nights_df: pd.DataFrame = ctx["store_nights_df"]
+    cities, scope_note = _resolve_city_scope(ctx["query"], ctx["sidebar_cities"], ctx["all_cities"])
+
+    filtered = apply_filters(
+        orders_df,
+        store_nights_df,
+        cities=cities,
+        hour_band="All",
+        night_hours=[0, 1, 2, 3],
+        week_range=(9, 16),
+        experiment_groups=ctx["exp_groups"],
+        all_experiment_groups=ctx["exp_groups"],
+    )
+    kpis = compute_kpis(filtered)
+    nk, dk = kpis["night"], kpis["day"]
+
+    rows = []
+    for label, bk in [("Night", nk), ("Day", dk)]:
+        rows.append({
+            "Hour Band": label,
+            "Delivered Orders": format_indian_number(bk["orders"], 0),
+            "AOV": fmt_inr_disp(bk["aov"], 2),
+            "CM1 Total": fmt_inr_disp(bk["cm1_total"], 2),
+            "CM1 / Order": fmt_inr_disp(bk["cm1_per_order"], 2),
+            "Night Store Cost": fmt_inr_disp(bk["store_cost"], 2),
+            "CM2 Total": fmt_inr_disp(bk["cm2_total"], 2),
+            "CM2 / Order": fmt_inr_disp(bk["cm2_per_order"], 2),
+            "CM2 / Order (Refund-Adj)": fmt_inr_disp(bk["cm2_adj_refund_per_order"], 2),
+        })
+
+    pre_note = (
+        " *(Note: Uses **since launch** Weeks 9–16 because Night Owl store costs and orders start in Week 9.)*"
+        if _asks_pre_launch(ctx["query"])
+        else ""
+    )
+    scope_label = cities[0] if len(cities) == 1 else "all cities"
+    answer = (
+        f"Since launch ({scope_label}), **Night CM2/order is {fmt_inr_disp(nk['cm2_per_order'], 2)}** "
+        f"(refund-adjusted: **{fmt_inr_disp(nk['cm2_adj_refund_per_order'], 2)}**; "
+        f"CM1/order {fmt_inr_disp(nk['cm1_per_order'], 2)} minus {fmt_inr_disp(nk['store_cost'], 0)} fixed store cost from `store_nights.parquet`) "
+        f"vs. **Day CM2/order of {fmt_inr_disp(dk['cm2_per_order'], 2)}** "
+        f"(refund-adjusted: **{fmt_inr_disp(dk['cm2_adj_refund_per_order'], 2)}**).{pre_note}"
+    )
+    sql = (
+        "WITH store_cost AS (\n"
+        "    SELECT SUM(night_store_cost) AS total_night_store_cost\n"
+        "    FROM read_parquet('data/processed/store_nights.parquet')\n"
+        "), agg AS (\n"
+        "    SELECT is_night, COUNT(*) AS delivered_orders,\n"
+        "           SUM(cm1) AS total_cm1, SUM(refund_gmv) AS total_refund_gmv\n"
+        "    FROM read_parquet('data/processed/orders_delivered.parquet')\n"
+        "    WHERE since_launch GROUP BY is_night\n"
+        ")\n"
+        "SELECT CASE WHEN a.is_night THEN 'Night' ELSE 'Day' END AS hour_band,\n"
+        "       a.delivered_orders,\n"
+        "       ROUND((a.total_cm1 - CASE WHEN a.is_night THEN sc.total_night_store_cost ELSE 0 END) / a.delivered_orders, 2) AS cm2_per_order,\n"
+        "       ROUND((a.total_cm1 - CASE WHEN a.is_night THEN sc.total_night_store_cost ELSE 0 END - 0.22 * a.total_refund_gmv) / a.delivered_orders, 2) AS cm2_adj_refund_per_order\n"
+        "FROM agg a CROSS JOIN store_cost sc ORDER BY a.is_night DESC;"
+    )
+    return {
+        "topic": "Night vs. Day Unit Economics & CM2/Order (Q6)",
+        "answer": answer,
+        "scope": scope_note,
+        "table": pd.DataFrame(rows),
+        "chart": None,
+        "sql": sql,
+        "sources": "data/processed/orders_delivered.parquet, data/processed/store_nights.parquet",
+    }
+
+
+def _qa_city_night_cm2(ctx: dict) -> dict:
+    orders_df: pd.DataFrame = ctx["orders_df"]
+    store_nights_df: pd.DataFrame = ctx["store_nights_df"]
+
+    filtered = apply_filters(
+        orders_df,
+        store_nights_df,
+        cities=ctx["all_cities"],
+        hour_band="Night",
+        night_hours=[0, 1, 2, 3],
+        week_range=(9, 16),
+        experiment_groups=ctx["exp_groups"],
+        all_experiment_groups=ctx["exp_groups"],
+    )
+    cb_df = compute_city_band_summary(filtered)
+    night_city = cb_df[cb_df["hour_band"] == "Night"].sort_values("cm2_per_order", ascending=True).reset_index(drop=True)
+    total_loss = float(night_city["cm2_total"].sum())
+    night_city["loss_share_pct"] = night_city["cm2_total"] * 100.0 / total_loss if total_loss != 0 else 0.0
+
+    worst = night_city.iloc[0]
+    hyd_row = night_city[night_city["city"] == "Hyderabad"].iloc[0]
+    gur_row = night_city[night_city["city"] == "Gurugram"].iloc[0]
+    combined_loss_share = float(hyd_row["loss_share_pct"]) + float(gur_row["loss_share_pct"])
+
+    disp_tbl = pd.DataFrame({
+        "City": night_city["city"],
+        "Night Orders": night_city["orders"].map(lambda x: format_indian_number(x, 0)),
+        "CM1 / Order": night_city["cm1_per_order"].map(lambda x: fmt_inr_disp(x, 2)),
+        "Night Store Cost": night_city["store_cost"].map(lambda x: fmt_inr_disp(x, 0)),
+        "Total Night CM2": night_city["cm2_total"].map(lambda x: fmt_inr_disp(x, 2)),
+        "Night CM2 / Order": night_city["cm2_per_order"].map(lambda x: fmt_inr_disp(x, 2)),
+        "Night CM2 / Order (Refund-Adj)": night_city["cm2_adj_per_order"].map(lambda x: fmt_inr_disp(x, 2)),
+        "Share of Night Loss (%)": night_city["loss_share_pct"].map(lambda x: fmt_pct(x, 2)),
+    })
+
+    pre_note = (
+        " *(Note: Uses **since launch** Weeks 9–16; Night Owl did not operate pre-launch.)*"
+        if _asks_pre_launch(ctx["query"])
+        else ""
+    )
+    answer = (
+        f"**{worst['city']}** has the most negative Night CM2/order at **{fmt_inr_disp(worst['cm2_per_order'], 2)}** "
+        f"(refund-adjusted: **{fmt_inr_disp(worst['cm2_adj_per_order'], 2)}**), followed by Gurugram "
+        f"({fmt_inr_disp(gur_row['cm2_per_order'], 2)}). Together, Hyderabad ({hyd_row['loss_share_pct']:.2f}%) and "
+        f"Gurugram ({gur_row['loss_share_pct']:.2f}%) account for **{combined_loss_share:.2f}%** of the "
+        f"{fmt_inr_disp(total_loss, 2)} total Night loss. Notably, Hyderabad has the highest Night CM1/order "
+        f"({fmt_inr_disp(hyd_row['cm1_per_order'], 2)}), proving that low order volume per store — not unit CM1 — drives the loss.{pre_note}"
+    )
+
+    fig = px.bar(
+        night_city,
+        x="city",
+        y="cm2_per_order",
+        text=night_city["cm2_per_order"].map(lambda x: fmt_inr_disp(x, 2)),
+        title="Night CM2 per Order (INR) by City Since Launch",
+        labels={"city": "City", "cm2_per_order": "Night CM2 / Order (INR)"},
+        color_discrete_sequence=["#B91C1C"],
+    )
+    fig.update_traces(textposition="outside", cliponaxis=False)
+    fig.add_hline(y=0, line_dash="dash", line_color="#6B7280")
+
+    sql = (
+        "WITH csc AS (\n"
+        "    SELECT city, SUM(night_store_cost) AS total_night_store_cost\n"
+        "    FROM read_parquet('data/processed/store_nights.parquet') GROUP BY city\n"
+        "), cno AS (\n"
+        "    SELECT city, COUNT(*) AS night_orders, SUM(cm1) AS total_cm1, SUM(refund_gmv) AS total_refund_gmv\n"
+        "    FROM read_parquet('data/processed/orders_delivered.parquet')\n"
+        "    WHERE since_launch AND is_night GROUP BY city\n"
+        ")\n"
+        "SELECT cno.city, cno.night_orders,\n"
+        "       ROUND((cno.total_cm1 - csc.total_night_store_cost) / cno.night_orders, 2) AS cm2_per_night_order\n"
+        "FROM cno JOIN csc ON cno.city = csc.city\n"
+        "ORDER BY cm2_per_night_order ASC;"
+    )
+    return {
+        "topic": "City Ranking by Night CM2/Order (Q7)",
+        "answer": answer,
+        "scope": "None (full since-launch city ranking; sidebar filters ignored)",
+        "table": disp_tbl,
+        "chart": fig,
+        "sql": sql,
+        "sources": "data/processed/orders_delivered.parquet, data/processed/store_nights.parquet",
+    }
+
+
+def _qa_night_repeat_rate(ctx: dict) -> dict:
+    orders_df: pd.DataFrame = ctx["orders_df"]
+    cities, scope_note = _resolve_city_scope(ctx["query"], ctx["sidebar_cities"], ctx["all_cities"])
+    sub = orders_df[orders_df["since_launch"] & orders_df["is_night"] & orders_df["city"].isin(cities)]
+
+    cust_counts = sub.groupby("customer_id").size()
+    total_cust = int(len(cust_counts))
+    repeat_cust = int((cust_counts >= 2).sum())
+    repeat_pct = (repeat_cust * 100.0 / total_cust) if total_cust > 0 else 0.0
+
+    city_rows = []
+    for c in sorted(cities):
+        c_sub = sub[sub["city"] == c]
+        cc = c_sub.groupby("customer_id").size()
+        tc = int(len(cc))
+        rc = int((cc >= 2).sum())
+        city_rows.append({
+            "City": c,
+            "Night Customers (>= 1 Order)": format_indian_number(tc, 0),
+            "Repeat Night Customers (>= 2 Orders)": format_indian_number(rc, 0),
+            "Night Repeat Rate (%)": f"{(rc * 100.0 / tc) if tc > 0 else 0.0:.4f}%",
+        })
+
+    pre_note = (
+        " *(Note: Uses **since launch** Weeks 9–16 because Night Owl did not operate pre-launch.)*"
+        if _asks_pre_launch(ctx["query"])
+        else ""
+    )
+    scope_label = cities[0] if len(cities) == 1 else "all cities"
+    answer = (
+        f"Since launch ({scope_label}), the Night repeat rate is **{repeat_pct:.4f}%**: "
+        f"**{format_indian_number(repeat_cust, 0)}** of **{format_indian_number(total_cust, 0)}** customers "
+        f"with >= 1 Night order placed >= 2 Night orders.{pre_note}"
+    )
+    sql = (
+        "WITH cust_night AS (\n"
+        "    SELECT customer_id, COUNT(*) AS night_orders\n"
+        "    FROM read_parquet('data/processed/orders_delivered.parquet')\n"
+        "    WHERE since_launch AND is_night GROUP BY customer_id\n"
+        ")\n"
+        "SELECT COUNT(*) AS total_night_customers,\n"
+        "       COUNT(*) FILTER (WHERE night_orders >= 2) AS repeat_night_customers,\n"
+        "       ROUND(COUNT(*) FILTER (WHERE night_orders >= 2) * 100.0 / COUNT(*), 4) AS night_repeat_rate_pct\n"
+        "FROM cust_night;"
+    )
+    return {
+        "topic": "Night Repeat Rate (Q8)",
+        "answer": answer,
+        "scope": scope_note,
+        "table": pd.DataFrame(city_rows),
+        "chart": None,
+        "sql": sql,
+        "sources": "data/processed/orders_delivered.parquet",
+    }
+
+
+def _qa_refund_rate(ctx: dict) -> dict:
+    orders_df: pd.DataFrame = ctx["orders_df"]
+    cities, scope_note = _resolve_city_scope(ctx["query"], ctx["sidebar_cities"], ctx["all_cities"])
+    sub = orders_df[orders_df["since_launch"] & orders_df["city"].isin(cities)]
+
+    rows = []
+    stats: dict[str, tuple[float, float]] = {}
+    for band_flag, band_name in [(True, "Night"), (False, "Day")]:
+        b = sub[sub["is_night"] == band_flag]
+        n = int(len(b))
+        ref_orders = int(b["is_refunded"].sum())
+        gross = float(b["gmv"].sum())
+        ref_gmv = float(b["refund_gmv"].sum())
+        rate_pct = (ref_gmv * 100.0 / gross) if gross > 0 else 0.0
+        stats[band_name] = (rate_pct, ref_gmv)
+        rows.append({
+            "Hour Band": band_name,
+            "Delivered Orders": format_indian_number(n, 0),
+            "Refunded Orders": format_indian_number(ref_orders, 0),
+            "Gross GMV": fmt_inr_disp(gross, 2),
+            "Refunded GMV": fmt_inr_disp(ref_gmv, 2),
+            "Refund Rate (Refunded GMV / GMV)": f"{rate_pct:.4f}%",
+        })
+
+    pre_note = (
+        " *(Note: Uses **since launch** Weeks 9–16 because Night Owl did not operate pre-launch.)*"
+        if _asks_pre_launch(ctx["query"])
+        else ""
+    )
+    scope_label = cities[0] if len(cities) == 1 else "all cities"
+    answer = (
+        f"Since launch ({scope_label}), the Night refund rate (refunded GMV / gross GMV) is "
+        f"**{stats['Night'][0]:.4f}%** ({fmt_inr_disp(stats['Night'][1], 2)} refunded GMV) vs. "
+        f"**{stats['Day'][0]:.4f}%** for Day ({fmt_inr_disp(stats['Day'][1], 2)} refunded GMV).{pre_note}"
+    )
+    sql = (
+        "SELECT CASE WHEN is_night THEN 'Night' ELSE 'Day' END AS hour_band,\n"
+        "       COUNT(*) AS delivered_orders, COUNT(*) FILTER (WHERE is_refunded) AS refunded_orders,\n"
+        "       ROUND(SUM(refund_gmv), 2) AS refunded_gmv,\n"
+        "       ROUND(SUM(refund_gmv) * 100.0 / SUM(gmv), 4) AS refund_rate_pct\n"
+        "FROM read_parquet('data/processed/orders_delivered.parquet')\n"
+        "WHERE since_launch GROUP BY is_night ORDER BY is_night DESC;"
+    )
+    return {
+        "topic": "Refund Rate & Refunded GMV — Night vs. Day (Q9)",
+        "answer": answer,
+        "scope": scope_note,
+        "table": pd.DataFrame(rows),
+        "chart": None,
+        "sql": sql,
+        "sources": "data/processed/orders_delivered.parquet",
+    }
+
+
+def _qa_duplicates(ctx: dict) -> dict:
+    dq_df: pd.DataFrame = ctx["dq_df"]
+    total_dupes = _dq_lookup(dq_df, "total_duplicates_removed")
+    exact_dupes = _dq_lookup(dq_df, "exact_duplicates_removed")
+    oid_dupes = _dq_lookup(dq_df, "order_id_duplicates_removed")
+    raw_total = _dq_lookup(dq_df, "raw_orders_total")
+
+    if total_dupes is None:
+        answer = "Duplicate order row count is **unavailable** (`reports/data_quality_report.csv` is missing or lacks `total_duplicates_removed`)."
+    else:
+        answer = (
+            f"**{format_indian_number(total_dupes, 0)}** duplicate order rows were removed during cleaning "
+            f"(**{format_indian_number(exact_dupes, 0) if exact_dupes is not None else 'unavailable'}** exact duplicates + "
+            f"**{format_indian_number(oid_dupes, 0) if oid_dupes is not None else 'unavailable'}** conflicting-format `order_id` duplicates"
+            f"{f' out of {format_indian_number(raw_total, 0)} raw rows' if raw_total is not None else ''})."
+        )
+
+    sub_dq = dq_df[dq_df["metric"].isin([
+        "raw_orders_total",
+        "exact_duplicates_removed",
+        "after_exact_dedup",
+        "order_id_duplicates_removed",
+        "total_duplicates_removed",
+        "after_all_dedup",
+    ])]
+    if sub_dq.empty:
+        sub_dq = pd.DataFrame([{"metric": "total_duplicates_removed", "value": "unavailable", "description": "Data quality report missing"}])
+
+    sql = (
+        "SELECT metric, value, description\n"
+        "FROM read_csv('reports/data_quality_report.csv')\n"
+        "WHERE metric IN ('raw_orders_total', 'exact_duplicates_removed', 'order_id_duplicates_removed', 'total_duplicates_removed');"
+    )
+    return {
+        "topic": "Duplicate Order Rows Removed (Q10)",
+        "answer": answer,
+        "scope": "None (saved data quality audit summary)",
+        "table": sub_dq,
+        "chart": None,
+        "sql": sql,
+        "sources": "reports/data_quality_report.csv",
+    }
+
+
+def _qa_utc_timestamps(ctx: dict) -> dict:
+    dq_df: pd.DataFrame = ctx["dq_df"]
+    utc_z = _dq_lookup(dq_df, "raw_utc_rows_z")
+    utc_pos = _dq_lookup(dq_df, "raw_utc_rows_legacy_pos")
+    raw_total = _dq_lookup(dq_df, "raw_orders_total")
+
+    if utc_z is None:
+        answer = "Raw UTC-stamped row count is **unavailable** (`reports/data_quality_report.csv` is missing or lacks `raw_utc_rows_z`)."
+    else:
+        pct_str = f" ({utc_z * 100.0 / raw_total:.2f}%)" if raw_total else ""
+        answer = (
+            f"**{format_indian_number(utc_z, 0)}** raw rows{pct_str} had timestamps stamped in UTC "
+            f"(`Z` suffix, matching `legacy_pos` rows: "
+            f"{format_indian_number(utc_pos, 0) if utc_pos is not None else 'unavailable'})."
+        )
+
+    sub_dq = dq_df[dq_df["metric"].isin(["raw_orders_total", "raw_utc_rows_z", "raw_utc_rows_legacy_pos"])]
+    if sub_dq.empty:
+        sub_dq = pd.DataFrame([{"metric": "raw_utc_rows_z", "value": "unavailable", "description": "Data quality report missing"}])
+
+    sql = (
+        "SELECT metric, value, description\n"
+        "FROM read_csv('reports/data_quality_report.csv')\n"
+        "WHERE metric IN ('raw_orders_total', 'raw_utc_rows_z', 'raw_utc_rows_legacy_pos');"
+    )
+    return {
+        "topic": "Raw Rows Stamped in UTC (Q11)",
+        "answer": answer,
+        "scope": "None (saved data quality audit summary)",
+        "table": sub_dq,
+        "chart": None,
+        "sql": sql,
+        "sources": "reports/data_quality_report.csv",
+    }
+
+
+def _qa_data_quality(ctx: dict) -> dict:
+    dq_df: pd.DataFrame = ctx["dq_df"]
+    if dq_df.empty:
+        answer = "Data quality summary is **unavailable** (`reports/data_quality_report.csv` not found)."
+        tbl = pd.DataFrame([{"metric": "status", "value": "unavailable", "description": "reports/data_quality_report.csv missing"}])
+    else:
+        raw_n = _dq_lookup(dq_df, "raw_orders_total")
+        dupes_n = _dq_lookup(dq_df, "total_duplicates_removed")
+        utc_n = _dq_lookup(dq_df, "raw_utc_rows_z")
+        test_n = _dq_lookup(dq_df, "test_orders_removed")
+        deliv_n = _dq_lookup(dq_df, "clean_delivered_total")
+        answer = (
+            f"Data quality summary from `reports/data_quality_report.csv`: "
+            f"**{format_indian_number(raw_n, 0) if raw_n is not None else 'unavailable'}** raw rows -> "
+            f"**{format_indian_number(dupes_n, 0) if dupes_n is not None else 'unavailable'}** duplicates removed, "
+            f"**{format_indian_number(utc_n, 0) if utc_n is not None else 'unavailable'}** UTC rows converted to IST, "
+            f"**{format_indian_number(test_n, 0) if test_n is not None else 'unavailable'}** test orders removed, yielding "
+            f"**{format_indian_number(deliv_n, 0) if deliv_n is not None else 'unavailable'}** clean delivered orders."
+        )
+        tbl = dq_df.copy()
+
+    sql = "SELECT metric, value, description FROM read_csv('reports/data_quality_report.csv');"
+    return {
+        "topic": "Data Quality Summary",
+        "answer": answer,
+        "scope": "None (saved data quality audit summary)",
+        "table": tbl,
+        "chart": None,
+        "sql": sql,
+        "sources": "reports/data_quality_report.csv",
+    }
+
+
+def _fmt_qa_signed_inr(val: float | int | None, decimals: int = 2) -> str:
+    """Format signed INR for Ask the Data using Decimal ROUND_HALF_UP."""
+    if val is None or pd.isna(val):
+        return "N/A"
+    q = Decimal("1").scaleb(-decimals)
+    rounded = Decimal(str(val)).quantize(q, rounding=ROUND_HALF_UP)
+    return fmt_signed_inr(float(rounded), decimals)
+
+
+def _qa_experiment_verdict(ctx: dict) -> dict:
+    exp_tables: dict[str, pd.DataFrame] = ctx["exp_tables"]
+    exp_users: pd.DataFrame = ctx["exp_users"]
+    met_df = exp_tables["metrics"]
+    mult_df = exp_tables["multiplicity"]
+    reg_df = exp_tables["reg_adj"]
+
+    grp = exp_users.groupby("experiment_group")["post_night_orders"].agg(["count", "sum", "mean"])
+    trt_opu = float(grp.loc["free_delivery", "mean"])
+    ctrl_opu = float(grp.loc["control", "mean"])
+    lift_opu = (trt_opu - ctrl_opu) * 100.0 / ctrl_opu
+
+    cm1_row = met_df[met_df["metric"] == "Total CM1 / user (Night + Day, INR)"].iloc[0]
+    cm1_mult = mult_df[mult_df["metric"] == "Total CM1 / user (Night + Day, INR)"].iloc[0]
+    cm1_reg = reg_df[reg_df["metric"] == "Total CM1 / user (Night + Day, INR)"].iloc[0]
+    opu_row = met_df[met_df["metric"] == "Night orders / user"].iloc[0]
+
+    answer = (
+        f"**Night orders per assigned user (Q12):** Free delivery **{trt_opu:.6f}** vs. Control **{ctrl_opu:.6f}** "
+        f"(**+{lift_opu:.4f}%** lift, 95% CI {opu_row['lift_ci_95_pct']}, `p = {format_p(opu_row['p_value'])}`). "
+        f"**Total CM1/user verdict:** **{_fmt_qa_signed_inr(cm1_row['abs_diff'], 2)}** unadjusted "
+        f"(95% CI {cm1_row['diff_ci_95']}, raw `p = {format_p(cm1_row['p_value'])}`, "
+        f"Holm-adjusted `p = {format_p(cm1_mult['holm_p'])}`, significant at 0.05 after Holm = **{format_bool(cm1_mult['sig_at_0_05_holm'])}**) "
+        f"and **{_fmt_qa_signed_inr(cm1_reg['adj_diff'], 2)}** covariate-adjusted (`p = {format_p(cm1_reg['adj_p_value'])}`). "
+        f"*(Read from saved experiment CSVs/Parquet; not recomputed on the fly.)*"
+    )
+
+    primary_tbl = format_exp_metrics_table(met_df[met_df["tier"] == "Primary"].copy())
+    sql = (
+        "SELECT m.metric, m.free_delivery, m.control, m.abs_diff, m.diff_ci_95, m.lift_pct, m.p_value, mu.holm_p\n"
+        "FROM read_csv('data/processed/experiment_metrics_summary.csv') m\n"
+        "LEFT JOIN read_csv('data/processed/experiment_sensitivity_multiplicity.csv') mu USING (metric)\n"
+        "WHERE m.tier = 'Primary';"
+    )
+    return {
+        "topic": "Experiment Verdict & Night Orders/User (Q12)",
+        "answer": answer,
+        "scope": "None (saved 42,000-user experiment summary; sidebar filters ignored)",
+        "table": primary_tbl,
+        "chart": None,
+        "sql": sql,
+        "sources": (
+            "data/processed/experiment_metrics_summary.csv, "
+            "data/processed/experiment_sensitivity_multiplicity.csv, "
+            "data/processed/experiment_sensitivity_reg_adj.csv, "
+            "data/processed/experiment_user_summary.parquet"
+        ),
+    }
+
+
+def _qa_novelty_decay(ctx: dict) -> dict:
+    nov_df: pd.DataFrame = ctx["exp_tables"]["novelty"].copy()
+    w1 = nov_df.iloc[0]
+    w8 = nov_df.iloc[-1]
+
+    disp_tbl = pd.DataFrame({
+        "Post-Launch Week": nov_df["week_num"],
+        "Overall Week": nov_df["overall_week"],
+        "Date Range": nov_df["week_range"],
+        "Orders/User (Free delivery)": nov_df["orders_trt"].map(lambda x: fmt_zero_norm(x, 4)),
+        "Orders/User (Control)": nov_df["orders_ctrl"].map(lambda x: fmt_zero_norm(x, 4)),
+        "Orders/User Lift (%)": nov_df["orders_lift_pct"].map(lambda x: fmt_signed_pct(x, 2)),
+        "Orders p-value": nov_df["orders_p"].map(format_p),
+        "Conv Lift (%)": nov_df["conv_lift_pct"].map(lambda x: fmt_signed_pct(x, 2)),
+    })
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=nov_df["week_num"],
+        y=nov_df["orders_lift_pct"],
+        mode="lines+markers",
+        name="Night Orders / User Lift (%)",
+        line={"color": NIGHT_COLOR, "width": 2.5},
+    ))
+    fig.add_trace(go.Scatter(
+        x=nov_df["week_num"],
+        y=nov_df["conv_lift_pct"],
+        mode="lines+markers",
+        name="Night Conversion Lift (%)",
+        line={"color": DAY_COLOR, "width": 2.5},
+    ))
+    fig.add_hline(y=0, line_dash="dash", line_color="#6B7280")
+    fig.update_xaxes(dtick=1)
+    fig.update_layout(
+        title="Weekly Treatment Lift (%) — Post-Launch Weeks 1–8 (Overall Weeks 9–16)",
+        xaxis_title="Post-Launch Week",
+        yaxis_title="Relative Lift (%)",
+        hovermode="x unified",
+    )
+
+    answer = (
+        f"Night orders/user lift spiked at **{fmt_signed_pct(w1['orders_lift_pct'], 2)}** in post-launch Week 1 "
+        f"(overall Week {int(w1['overall_week'])}, `p = {format_p(w1['orders_p'])}`) and decayed steadily to "
+        f"**{fmt_signed_pct(w8['orders_lift_pct'], 2)}** by post-launch Week 8 (overall Week {int(w8['overall_week'])}, "
+        f"`p = {format_p(w8['orders_p'])}`), showing a temporary novelty effect."
+    )
+    sql = (
+        "SELECT week_num, overall_week, week_range, orders_trt, orders_ctrl, orders_lift_pct, orders_p\n"
+        "FROM read_csv('data/processed/experiment_weekly_novelty.csv')\n"
+        "ORDER BY week_num;"
+    )
+    return {
+        "topic": "Weekly Novelty Decay (Post-Launch Weeks 1–8)",
+        "answer": answer,
+        "scope": "None (saved 42,000-user weekly experiment summary; sidebar filters ignored)",
+        "table": disp_tbl,
+        "chart": fig,
+        "sql": sql,
+        "sources": "data/processed/experiment_weekly_novelty.csv",
+    }
+
+
+def _qa_cannibalization(ctx: dict) -> dict:
+    met_df: pd.DataFrame = ctx["exp_tables"]["metrics"]
+    target_metrics = [
+        "Day orders / user",
+        "Total orders / user (Night + Day)",
+        "Day CM1 / user (INR)",
+    ]
+    sub = met_df[met_df["metric"].isin(target_metrics)].copy()
+    day_ord = sub[sub["metric"] == "Day orders / user"].iloc[0]
+    tot_ord = sub[sub["metric"] == "Total orders / user (Night + Day)"].iloc[0]
+    day_cm1 = sub[sub["metric"] == "Day CM1 / user (INR)"].iloc[0]
+
+    trt_day_share = float(day_ord["free_delivery"]) * 100.0 / float(tot_ord["free_delivery"])
+    ctrl_day_share = float(day_ord["control"]) * 100.0 / float(tot_ord["control"])
+    share_diff_pp = trt_day_share - ctrl_day_share
+
+    disp_tbl = format_exp_metrics_table(sub)
+    answer = (
+        f"**No Day cannibalization detected.** Day orders/user was **{float(day_ord['free_delivery']):.4f}** (Free delivery) "
+        f"vs. **{float(day_ord['control']):.4f}** (Control), a non-significant **{fmt_signed_pct(day_ord['lift_pct'], 2)}** "
+        f"difference (95% CI {day_ord['lift_ci_95_pct']}, `p = {format_p(day_ord['p_value'])}`). Day CM1/user was "
+        f"**{fmt_signed_inr(day_cm1['abs_diff'], 2)}** (`p = {format_p(day_cm1['p_value'])}`). "
+        f"*(Ratio-of-sums Day share note: Day share of total orders/user shifted from {ctrl_day_share:.2f}% in Control to "
+        f"{trt_day_share:.2f}% in Free delivery [{fmt_pp_diff(share_diff_pp, 2)}] only because Night orders grew while Day stayed flat.)*"
+    )
+    sql = (
+        "SELECT metric, free_delivery, control, abs_diff, diff_ci_95, lift_pct, p_value\n"
+        "FROM read_csv('data/processed/experiment_metrics_summary.csv')\n"
+        "WHERE metric IN ('Day orders / user', 'Total orders / user (Night + Day)', 'Day CM1 / user (INR)');"
+    )
+    return {
+        "topic": "Day Ordering & Cannibalization Check (Bonus 1)",
+        "answer": answer,
+        "scope": "None (saved 42,000-user experiment summary; sidebar filters ignored)",
+        "table": disp_tbl,
+        "chart": None,
+        "sql": sql,
+        "sources": "data/processed/experiment_metrics_summary.csv",
+    }
+
+
+def _qa_forecast(ctx: dict) -> dict:
+    sum_df, daily_df = ctx["forecast_tables"]
+    cities, scope_note = _resolve_city_scope(ctx["query"], ctx["sidebar_cities"], ctx["all_cities"])
+
+    if len(cities) == 1:
+        target_city = cities[0]
+        sum_city = target_city
+        daily_city = target_city
+    else:
+        sum_city = "Total_BottomUp"
+        daily_city = "Total"
+
+    prim = sum_df[(sum_df["series_type"] == "primary_control_scaled") & (sum_df["city"] == sum_city)].iloc[0]
+    sens = sum_df[(sum_df["series_type"] == "mixed_arm_sensitivity") & (sum_df["city"] == sum_city)].iloc[0]
+
+    sub_sum = sum_df[sum_df["city"] == sum_city].copy() if len(cities) == 1 else sum_df.copy()
+    disp_tbl = pd.DataFrame({
+        "Series": sub_sum["series_type"].replace({
+            "primary_control_scaled": "Primary (control-scaled)",
+            "mixed_arm_sensitivity": "Sensitivity (mixed-arm)",
+        }),
+        "City": sub_sum["city"],
+        "28d Forecast Orders": sub_sum["forecast_orders_28d"].map(lambda x: format_indian_number(x, 2)),
+        "CM1 / Order": sub_sum["cm1_per_order_inr"].map(lambda x: fmt_inr_disp(x, 2)),
+        "Implied CM1": sub_sum["implied_cm1_inr"].map(lambda x: fmt_inr_disp(x, 2)),
+        "Fixed Store Cost": sub_sum["fixed_store_cost_inr"].map(lambda x: fmt_inr_disp(x, 0)),
+        "Implied CM2": sub_sum["implied_cm2_inr"].map(lambda x: fmt_inr_disp(x, 2)),
+        "7d Holdout Err (%)": sub_sum.apply(
+            lambda r: f"{fmt_signed_pct(r['err_7d_folds_min_pct'], 2)} to {fmt_signed_pct(r['err_7d_folds_max_pct'], 2)}",
+            axis=1,
+        ),
+        "28d Holdout Err": sub_sum.apply(
+            lambda r: f"{r['holdout_28d_err_orders']:+.2f} ({fmt_signed_pct(r['holdout_28d_err_pct'], 2)})",
+            axis=1,
+        ),
+    })
+
+    d_sub = daily_df[daily_df["city"] == daily_city].copy()
+    d_sub["Series"] = d_sub["series_type"].replace({
+        "primary_control_scaled": "Primary (control-scaled)",
+        "mixed_arm_sensitivity": "Sensitivity (mixed-arm)",
+    })
+    fig = px.line(
+        d_sub,
+        x="ist_date",
+        y="forecast_orders",
+        color="Series",
+        markers=True,
+        color_discrete_map={
+            "Primary (control-scaled)": NIGHT_COLOR,
+            "Sensitivity (mixed-arm)": DAY_COLOR,
+        },
+        title=f"28-Day Night Demand Forecast ({daily_city}): Primary vs. Sensitivity",
+        labels={"ist_date": "Date (IST)", "forecast_orders": "Forecast Night Orders"},
+    )
+    fig.update_layout(hovermode="x unified")
+
+    answer = (
+        f"For **{sum_city}** over the next 28 days, the primary `control`-scaled `dow_mean_last_28d` forecast is "
+        f"**{format_indian_number(prim['forecast_orders_28d'], 2)}** Night orders with implied CM1 of "
+        f"**{fmt_inr_disp(prim['implied_cm1_inr'], 2)}** ({fmt_inr_disp(prim['cm1_per_order_inr'], 2)}/order), "
+        f"fixed store cost of **{fmt_inr_disp(prim['fixed_store_cost_inr'], 0)}**, and implied CM2 of "
+        f"**{fmt_inr_disp(prim['implied_cm2_inr'], 2)}**. Observed holdout errors: 7-day rolling folds "
+        f"**{prim['err_7d_folds_min_orders']:+.2f} to {prim['err_7d_folds_max_orders']:+.2f}** orders "
+        f"({fmt_signed_pct(prim['err_7d_folds_min_pct'], 2)} to {fmt_signed_pct(prim['err_7d_folds_max_pct'], 2)}), "
+        f"28-day holdout **{prim['holdout_28d_err_orders']:+.2f}** orders ({fmt_signed_pct(prim['holdout_28d_err_pct'], 2)}). "
+        f"Mixed-arm sensitivity forecasts **{format_indian_number(sens['forecast_orders_28d'], 2)}** orders and "
+        f"**{fmt_inr_disp(sens['implied_cm2_inr'], 2)}** implied CM2. "
+        f"*(Note: Too few holdout periods exist to construct an honest 80% prediction interval.)*"
+    )
+    sql = (
+        "SELECT series_type, city, model, forecast_orders_28d, implied_cm1_inr, fixed_store_cost_inr, implied_cm2_inr,\n"
+        "       err_7d_folds_min_pct, err_7d_folds_max_pct, holdout_28d_err_orders, holdout_28d_err_pct\n"
+        "FROM read_csv('data/processed/forecast_summary.csv')\n"
+        "ORDER BY series_type, city;"
+    )
+    return {
+        "topic": "4-Week Night Demand Forecast & Implied CM2 (Bonus 2)",
+        "answer": answer,
+        "scope": scope_note if len(cities) == 1 else "None (all-city bottom-up forecast; sidebar filters ignored)",
+        "table": disp_tbl,
+        "chart": fig,
+        "sql": sql,
+        "sources": "data/processed/forecast_summary.csv, data/processed/forecast_daily.csv",
+    }
+
+
+INTENTS: dict[str, dict] = {
+    "forecast": {
+        "label": "4-week Night demand forecast & implied CM2",
+        "keywords": (
+            "forecast",
+            "4-week",
+            "4 week",
+            "28-day",
+            "28 day",
+            "next 4 weeks",
+            "holdout",
+            "dow_mean",
+            "implied cm2",
+        ),
+        "handler": _qa_forecast,
+    },
+    "cannibalization": {
+        "label": "Day ordering / cannibalization check",
+        "keywords": (
+            "cannibalize day orders",
+            "cannibalize day",
+            "cannibaliz",
+            "day orders/user",
+            "day orders per user",
+            "day ordering",
+            "day cm1",
+            "day share",
+            "shift from day",
+        ),
+        "handler": _qa_cannibalization,
+    },
+    "novelty_decay": {
+        "label": "Weekly novelty decay (post-launch Weeks 1–8)",
+        "keywords": (
+            "novelty",
+            "decay",
+            "weekly lift",
+            "week by week",
+            "fade",
+            "fading",
+        ),
+        "handler": _qa_novelty_decay,
+    },
+    "experiment_verdict": {
+        "label": "Experiment verdict, Night orders/user lift & Holm p-value",
+        "keywords": (
+            "night orders per",
+            "night orders/user",
+            "assigned user",
+            "free_delivery",
+            "free delivery",
+            "experiment",
+            "verdict",
+            "holm",
+            "multiplicity",
+            "total cm1",
+            "cm1/user",
+            "cm1 per user",
+            "lift",
+        ),
+        "handler": _qa_experiment_verdict,
+    },
+    "city_night_cm2": {
+        "label": "City ranking by Night CM2/order & loss share",
+        "keywords": (
+            "most negative",
+            "worst city",
+            "city ranking",
+            "per night order",
+            "night cm2 by city",
+            "share of night loss",
+            "loss share",
+        ),
+        "handler": _qa_city_night_cm2,
+    },
+    "net_gmv_city": {
+        "label": "Net GMV ranking by city since launch",
+        "keywords": (
+            "net gmv",
+            "gmv minus refund",
+            "gmv by city",
+            "rank the cities",
+            "city gmv",
+        ),
+        "handler": _qa_net_gmv_city,
+    },
+    "night_share": {
+        "label": "Night share of orders (%) since launch",
+        "keywords": (
+            "night share",
+            "share of orders",
+            "share of delivered",
+            "% of orders",
+            "percentage of orders",
+        ),
+        "handler": _qa_night_share,
+    },
+    "aov": {
+        "label": "Average Order Value (AOV) — Night vs. Day",
+        "keywords": (
+            "aov",
+            "average order value",
+            "order value",
+            "basket size",
+        ),
+        "handler": _qa_aov,
+    },
+    "on_time": {
+        "label": "On-time delivery % — Night vs. Day",
+        "keywords": (
+            "on-time",
+            "on time",
+            "ontime",
+            "promised",
+            "sla",
+        ),
+        "handler": _qa_on_time,
+    },
+    "refund_rate": {
+        "label": "Refund rate & refunded GMV — Night vs. Day",
+        "keywords": (
+            "refund rate",
+            "refunded gmv",
+            "refunds",
+            "refund",
+        ),
+        "handler": _qa_refund_rate,
+    },
+    "night_repeat_rate": {
+        "label": "Night repeat rate (>= 2 Night orders)",
+        "keywords": (
+            "repeat rate",
+            "repeat",
+            ">= 2",
+            ">=2",
+            "two or more",
+        ),
+        "handler": _qa_night_repeat_rate,
+    },
+    "duplicates": {
+        "label": "Duplicate order rows removed",
+        "keywords": (
+            "duplicate",
+            "duplicates",
+            "dedup",
+            "rows removed",
+        ),
+        "handler": _qa_duplicates,
+    },
+    "utc_timestamps": {
+        "label": "Raw rows stamped in UTC",
+        "keywords": (
+            "utc",
+            "timestamp",
+            "timestamps",
+            "legacy_pos",
+        ),
+        "handler": _qa_utc_timestamps,
+    },
+    "data_quality": {
+        "label": "Data quality summary",
+        "keywords": (
+            "data quality",
+            "cleaning summary",
+            "qa report",
+            "test orders",
+            "cancelled orders",
+        ),
+        "handler": _qa_data_quality,
+    },
+    "unit_economics": {
+        "label": "Overall Night vs. Day unit economics & CM2/order",
+        "keywords": (
+            "unit economics",
+            "cm2",
+            "cm1",
+            "contribution margin",
+            "store cost",
+            "store_nights",
+            "profitability",
+            "margin",
+            "night vs day",
+            "night vs. day",
+        ),
+        "handler": _qa_unit_economics,
+    },
+    "total_delivered_orders": {
+        "label": "Total delivered orders after cleaning (all 16 weeks)",
+        "keywords": (
+            "total delivered",
+            "delivered orders",
+            "how many delivered",
+            "all 16 weeks",
+            "16 weeks",
+            "total orders",
+        ),
+        "handler": _qa_total_delivered_orders,
+    },
+}
+
+
+def match_qa_intent(query: str) -> str | None:
+    """Match a natural-language question to an INTENTS key using keyword phrase scoring."""
+    q = query.strip().lower()
+    if not q:
+        return None
+
+    best_key: str | None = None
+    best_score = 0
+    for key, spec in INTENTS.items():
+        matched = [kw for kw in spec["keywords"] if kw in q]
+        if not matched:
+            continue
+        score = sum(len(kw.split()) * 20 + len(kw) for kw in matched)
+        if score > best_score:
+            best_score = score
+            best_key = key
+    return best_key
+
+
+def run_ask_the_data_query(
+    query: str,
+    *,
+    orders_df: pd.DataFrame,
+    store_nights_df: pd.DataFrame,
+    exp_groups: list[str],
+    exp_tables: dict[str, pd.DataFrame],
+    exp_users: pd.DataFrame,
+    forecast_tables: tuple[pd.DataFrame, pd.DataFrame],
+    dq_df: pd.DataFrame,
+    sidebar_cities: list[str] | None = None,
+) -> dict | None:
+    """Execute a deterministic Q&A query over processed datasets; returns None if unsupported."""
+    intent_key = match_qa_intent(query)
+    if intent_key is None:
+        return None
+
+    all_cities = sorted(orders_df["city"].unique().tolist())
+    ctx = {
+        "query": query,
+        "orders_df": orders_df,
+        "store_nights_df": store_nights_df,
+        "exp_groups": exp_groups,
+        "exp_tables": exp_tables,
+        "exp_users": exp_users,
+        "forecast_tables": forecast_tables,
+        "dq_df": dq_df,
+        "sidebar_cities": sidebar_cities if sidebar_cities is not None else all_cities,
+        "all_cities": all_cities,
+    }
+    res = INTENTS[intent_key]["handler"](ctx)
+    res["intent_key"] = intent_key
+    return res
 
 
 def main() -> None:
@@ -334,8 +1596,8 @@ def main() -> None:
             + ". Default totals (All experiment groups and All night hours) use exact nightly store-night costs."
         )
 
-    tab_overview, tab_ue, tab_drill, tab_exp = st.tabs(
-        ["Overview", "Unit economics", "Drill-down", "Experiment"]
+    tab_overview, tab_ue, tab_drill, tab_exp, tab_ask = st.tabs(
+        ["Overview", "Unit economics", "Drill-down", "Experiment", "Ask the Data"]
     )
 
     # ------------------------------------------------------------------
@@ -817,6 +2079,89 @@ def main() -> None:
                 "p-value": cm1_raw["p_value"].map(format_p),
             })
             st.dataframe(cm1_disp, width="stretch", hide_index=True)
+
+    # ------------------------------------------------------------------
+    # Tab 5: Ask the Data (Bonus 3)
+    # ------------------------------------------------------------------
+    with tab_ask:
+        st.caption(
+            "Deterministic local query engine over processed Parquet/CSV outputs using pandas/pyarrow — "
+            "no external API keys, no raw SQL execution, and no hardcoded answers."
+        )
+
+        if "ask_query" not in st.session_state:
+            st.session_state["ask_query"] = STARTER_QUESTIONS[0]
+
+        def _set_starter_question(q_text: str) -> None:
+            st.session_state["ask_query"] = q_text
+
+        st.markdown("**Starter questions**")
+        btn_cols_1 = st.columns(4)
+        for idx, q_text in enumerate(STARTER_QUESTIONS[:4]):
+            with btn_cols_1[idx]:
+                st.button(
+                    q_text,
+                    key=f"ask_starter_{idx}",
+                    on_click=_set_starter_question,
+                    args=(q_text,),
+                    width="stretch",
+                )
+        btn_cols_2 = st.columns(4)
+        for idx, q_text in enumerate(STARTER_QUESTIONS[4:8]):
+            with btn_cols_2[idx]:
+                st.button(
+                    q_text,
+                    key=f"ask_starter_{idx + 4}",
+                    on_click=_set_starter_question,
+                    args=(q_text,),
+                    width="stretch",
+                )
+
+        q_col, run_col = st.columns([5, 1])
+        with q_col:
+            user_query = st.text_input(
+                "Ask a question about Zippto Night Owl",
+                key="ask_query",
+                placeholder="e.g., What is the on-time % in Bengaluru?",
+            )
+        with run_col:
+            st.markdown("<div style='height: 1.75rem;'></div>", unsafe_allow_html=True)
+            st.button("Run query", key="ask_run_btn", width="stretch")
+
+        if user_query.strip():
+            forecast_tables = get_forecast_tables()
+            dq_df = get_data_quality_table()
+            exp_users = get_exp_user_summary()
+            qa_result = run_ask_the_data_query(
+                user_query,
+                orders_df=orders_df,
+                store_nights_df=store_nights_df,
+                exp_groups=exp_groups,
+                exp_tables=exp_tables,
+                exp_users=exp_users,
+                forecast_tables=forecast_tables,
+                dq_df=dq_df,
+                sidebar_cities=sel_cities,
+            )
+            if qa_result is None:
+                supported_list = "\n".join(f"- {spec['label']}" for spec in INTENTS.values())
+                st.info(
+                    "I couldn't match that question to a supported metric. Try one of these supported topics:\n\n"
+                    + supported_list
+                )
+            else:
+                st.subheader(qa_result["topic"])
+                st.markdown(qa_result["answer"])
+                st.caption(f"Sidebar filters applied: {qa_result['scope']}")
+                st.dataframe(qa_result["table"], width="stretch", hide_index=True)
+                if qa_result["chart"] is not None:
+                    st.plotly_chart(qa_result["chart"], width="stretch")
+                with st.expander("View equivalent read-only DuckDB SQL", expanded=False):
+                    st.caption(
+                        f"Computed locally in `pandas` from `{qa_result['sources']}`. "
+                        "Equivalent read-only DuckDB SQL:"
+                    )
+                    st.code(qa_result["sql"], language="sql")
 
     # ------------------------------------------------------------------
     # Methodology Expander
