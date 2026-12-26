@@ -997,6 +997,12 @@ def _fmt_qa_signed_inr(val: float | int | None, decimals: int = 2) -> str:
     return fmt_signed_inr(float(rounded), decimals)
 
 
+def _fmt_qa_p(val: object) -> str:
+    """Format a p-value clause for Ask the Data prose without altering format_p()."""
+    p_str = format_p(val)
+    return f"p {p_str}" if p_str.startswith("<") else f"p = {p_str}"
+
+
 def _qa_experiment_verdict(ctx: dict) -> dict:
     exp_tables: dict[str, pd.DataFrame] = ctx["exp_tables"]
     exp_users: pd.DataFrame = ctx["exp_users"]
@@ -1016,11 +1022,11 @@ def _qa_experiment_verdict(ctx: dict) -> dict:
 
     answer = (
         f"**Night orders per assigned user (Q12):** Free delivery **{trt_opu:.6f}** vs. Control **{ctrl_opu:.6f}** "
-        f"(**+{lift_opu:.4f}%** lift, 95% CI {opu_row['lift_ci_95_pct']}, `p = {format_p(opu_row['p_value'])}`). "
+        f"(**+{lift_opu:.4f}%** lift, 95% CI {opu_row['lift_ci_95_pct']}, `{_fmt_qa_p(opu_row['p_value'])}`). "
         f"**Total CM1/user verdict:** **{_fmt_qa_signed_inr(cm1_row['abs_diff'], 2)}** unadjusted "
-        f"(95% CI {cm1_row['diff_ci_95']}, raw `p = {format_p(cm1_row['p_value'])}`, "
-        f"Holm-adjusted `p = {format_p(cm1_mult['holm_p'])}`, significant at 0.05 after Holm = **{format_bool(cm1_mult['sig_at_0_05_holm'])}**) "
-        f"and **{_fmt_qa_signed_inr(cm1_reg['adj_diff'], 2)}** covariate-adjusted (`p = {format_p(cm1_reg['adj_p_value'])}`). "
+        f"(95% CI {cm1_row['diff_ci_95']}, raw `{_fmt_qa_p(cm1_row['p_value'])}`, "
+        f"Holm-adjusted `{_fmt_qa_p(cm1_mult['holm_p'])}`, significant at 0.05 after Holm = **{format_bool(cm1_mult['sig_at_0_05_holm'])}**) "
+        f"and **{_fmt_qa_signed_inr(cm1_reg['adj_diff'], 2)}** covariate-adjusted (`{_fmt_qa_p(cm1_reg['adj_p_value'])}`). "
         f"*(Read from saved experiment CSVs/Parquet; not recomputed on the fly.)*"
     )
 
@@ -1089,9 +1095,9 @@ def _qa_novelty_decay(ctx: dict) -> dict:
 
     answer = (
         f"Night orders/user lift spiked at **{fmt_signed_pct(w1['orders_lift_pct'], 2)}** in post-launch Week 1 "
-        f"(overall Week {int(w1['overall_week'])}, `p = {format_p(w1['orders_p'])}`) and decayed steadily to "
+        f"(overall Week {int(w1['overall_week'])}, `{_fmt_qa_p(w1['orders_p'])}`) and decayed steadily to "
         f"**{fmt_signed_pct(w8['orders_lift_pct'], 2)}** by post-launch Week 8 (overall Week {int(w8['overall_week'])}, "
-        f"`p = {format_p(w8['orders_p'])}`), showing a temporary novelty effect."
+        f"`{_fmt_qa_p(w8['orders_p'])}`), showing a temporary novelty effect."
     )
     sql = (
         "SELECT week_num, overall_week, week_range, orders_trt, orders_ctrl, orders_lift_pct, orders_p\n"
@@ -1129,8 +1135,8 @@ def _qa_cannibalization(ctx: dict) -> dict:
     answer = (
         f"**No Day cannibalization detected.** Day orders/user was **{float(day_ord['free_delivery']):.4f}** (Free delivery) "
         f"vs. **{float(day_ord['control']):.4f}** (Control), a non-significant **{fmt_signed_pct(day_ord['lift_pct'], 2)}** "
-        f"difference (95% CI {day_ord['lift_ci_95_pct']}, `p = {format_p(day_ord['p_value'])}`). Day CM1/user was "
-        f"**{fmt_signed_inr(day_cm1['abs_diff'], 2)}** (`p = {format_p(day_cm1['p_value'])}`). "
+        f"difference (95% CI {day_ord['lift_ci_95_pct']}, `{_fmt_qa_p(day_ord['p_value'])}`). Day CM1/user was "
+        f"**{fmt_signed_inr(day_cm1['abs_diff'], 2)}** (`{_fmt_qa_p(day_cm1['p_value'])}`). "
         f"*(Ratio-of-sums Day share note: Day share of total orders/user shifted from {ctrl_day_share:.2f}% in Control to "
         f"{trt_day_share:.2f}% in Free delivery [{fmt_pp_diff(share_diff_pp, 2)}] only because Night orders grew while Day stayed flat.)*"
     )
