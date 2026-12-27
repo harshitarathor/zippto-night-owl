@@ -134,5 +134,5 @@ This document records the analytical judgment calls, AI/default-assumption overs
 2. **Pooled CM2 SUTVA interference:** Because `₹2,300/store/night` is allocated across pooled Night Owl volume (`treatment + control`), experiment CM2/user is coupled across arms; causal margin inference relies on CM1/user.
 3. **8-week post-launch horizon:** Observation ends at post-launch Week 8 (`2026-11-22`); no causal extrapolation beyond post-launch Week 8 is supported.
 
-### Remaining Repo-Verified Gaps
-1. **Missing `README.md` and incomplete `requirements.txt`:** No `README.md` exists at the repo root, and `requirements.txt` lists only `streamlit==1.58.0`, `plotly==6.8.0`, `pandas==3.0.3`, `numpy==2.4.2`, and `pyarrow==24.0.0`, omitting `duckdb`, `scipy`, and `pytest` required by `src/` and `tests/test_dashboard.py`.
+### Repository Setup Note
+`requirements.txt` lists only the packages the live dashboard needs. `requirements-dev.txt` adds `duckdb`, `scipy` and `pytest` for rerunning the analysis and tests. Setup steps are in `README.md`.
