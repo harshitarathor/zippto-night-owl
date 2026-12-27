@@ -688,6 +688,9 @@ def main() -> None:
     cm1_wk_md_df = cm1_wk_df.copy()
     cm1_wk_md_df["p_value"] = cm1_wk_md_df["p_value"].map(lambda p: "< 0.0001" if p < 1e-4 else f"{p:.4f}")
 
+    p_orders = "< 0.0001" if trend_orders["p_value"] < 1e-4 else f"= {trend_orders['p_value']:.4f}"
+    p_conv = "< 0.0001" if trend_conv["p_value"] < 1e-4 else f"= {trend_conv['p_value']:.4f}"
+
     report_lines = [
         "# Zippto Night Owl — Experiment Analysis Report (Stage C)\n",
         "- **Unit of analysis:** Assigned user (`42,000` users; `LEFT JOIN` to `orders_delivered.parquet` so 0-order users remain in the denominator as `0`).",
@@ -722,8 +725,8 @@ def main() -> None:
         "## 4. Novelty Effect Analysis (Post-Launch Weeks 1–8 / Overall Weeks 9–16)\n",
         df_to_md(novelty_md_df),
         "### 4.1 Formal Trend Test (User-Week Interaction OLS with User-Clustered SEs)\n",
-        f"- **Night orders / user (`is_treatment × week_num`):** slope = `{trend_orders['slope_diff_per_week']:+.5f}` orders/user/week, clustered SE = `{trend_orders['cluster_se']:.5f}`, 95% CI = `[{trend_orders['ci_low']:+.5f}, {trend_orders['ci_high']:+.5f}]`, $t = {trend_orders['t_stat']:.3f}$, $p = {trend_orders['p_value']:.4f}`.",
-        f"- **Night conversion (`is_treatment × week_num`):** slope = `{trend_conv['slope_diff_per_week'] * 100:+.4f}` pp/week, clustered SE = `{trend_conv['cluster_se'] * 100:.4f}` pp, 95% CI = `[{trend_conv['ci_low'] * 100:+.4f}, {trend_conv['ci_high'] * 100:+.4f}]` pp, $t = {trend_conv['t_stat']:.3f}$, $p = {trend_conv['p_value']:.4f}`.",
+        f"- **Night orders / user (`is_treatment × week_num`):** slope = `{trend_orders['slope_diff_per_week']:+.5f}` orders/user/week, clustered SE = `{trend_orders['cluster_se']:.5f}`, 95% CI = `[{trend_orders['ci_low']:+.5f}, {trend_orders['ci_high']:+.5f}]`, $t = {trend_orders['t_stat']:.3f}$, $p {p_orders}$.",
+        f"- **Night conversion (`is_treatment × week_num`):** slope = `{trend_conv['slope_diff_per_week'] * 100:+.4f}` pp/week, clustered SE = `{trend_conv['cluster_se'] * 100:.4f}` pp, 95% CI = `[{trend_conv['ci_low'] * 100:+.4f}, {trend_conv['ci_high'] * 100:+.4f}]` pp, $t = {trend_conv['t_stat']:.3f}$, $p {p_conv}$.",
         "- **Multiple comparisons:** Across 8 weekly checks, a Bonferroni-adjusted $\\alpha = 0.05 / 8 = 0.00625$ applies to individual week tests; interpret isolated weekly fluctuations cautiously.\n",
         "## 5. Key Assumptions & Limitations\n",
         "1. **Pooled CM2 interference (SUTVA violation):** Fixed night dark-store costs (`2,300 INR/store/night`) are allocated across combined treatment + control orders in `orders_delivered.parquet`, so CM2 per user is coupled across arms.\n",

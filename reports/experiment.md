@@ -106,8 +106,8 @@
 
 ### 4.1 Formal Trend Test (User-Week Interaction OLS with User-Clustered SEs)
 
-- **Night orders / user (`is_treatment × week_num`):** slope = `-0.00337` orders/user/week, clustered SE = `0.00045`, 95% CI = `[-0.00425, -0.00250]`, $t = -7.523$, $p = 0.0000`.
-- **Night conversion (`is_treatment × week_num`):** slope = `-0.2419` pp/week, clustered SE = `0.0333` pp, 95% CI = `[-0.3071, -0.1766]` pp, $t = -7.265$, $p = 0.0000`.
+- **Night orders / user (`is_treatment × week_num`):** slope = `-0.00337` orders/user/week, clustered SE = `0.00045`, 95% CI = `[-0.00425, -0.00250]`, $t = -7.523$, $p < 0.0001$.
+- **Night conversion (`is_treatment × week_num`):** slope = `-0.2419` pp/week, clustered SE = `0.0333` pp, 95% CI = `[-0.3071, -0.1766]` pp, $t = -7.265$, $p < 0.0001$.
 - **Multiple comparisons:** Across 8 weekly checks, a Bonferroni-adjusted $\alpha = 0.05 / 8 = 0.00625$ applies to individual week tests; interpret isolated weekly fluctuations cautiously.
 
 ## 5. Key Assumptions & Limitations
